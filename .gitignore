@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# App data - never commit real data
+/data/
+/archive/
+/backups/
+*.db
+*.sqlite3
+
+# Secrets and local config
+.env
+.env.*
+secrets.*
+
+# Real templates and client documents (only fake ones in examples/)
+/templates/
+*.pdf
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json

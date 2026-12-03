@@ -1,0 +1,31 @@
+[project]
+name = "secretary"
+version = "0.1.0"
+description = "Local secretary tool for sending templated business emails"
+authors = [
+    { name = "Fahd-Saghir", email = "161700133+Fahd-Saghir@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "docx2pdf>=0.1.8",
+    "docxtpl>=0.20.2",
+    "keyring>=25.7.0",
+    "sqlalchemy>=2.1.9",
+    "streamlit>=1.68.0",
+]
+
+[project.scripts]
+secretary = "secretary.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "aiosmtpd>=1.4.6",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
