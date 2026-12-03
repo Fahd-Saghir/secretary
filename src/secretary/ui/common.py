@@ -1,0 +1,59 @@
+"""Helpers shared by the Streamlit pages."""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import streamlit as st
+from sqlalchemy.orm import Session
+
+from secretary.db import init_db, make_engine, session_scope
+from secretary.db.models import CustomFieldDef
+
+
+@st.cache_resource
+def get_engine():
+    engine = make_engine()
+    init_db(engine)
+    return engine
+
+
+@contextmanager
+def db() -> Iterator[Session]:
+    with session_scope(get_engine()) as session:
+        yield session
+
+
+def flash(kind: str, message: str) -> None:
+    """Remember a message across the rerun that follows a form submit."""
+    st.session_state["_flash"] = (kind, message)
+
+
+def show_flash() -> None:
+    kind, message = st.session_state.pop("_flash", (None, None))
+    if kind == "success":
+        st.success(message)
+    elif kind == "error":
+        st.error(message)
+
+
+def render_custom_field(definition: CustomFieldDef, current: str = "", key: str = ""):
+    """Render the input widget for a custom field and return its raw value."""
+    label = definition.label + (" *" if definition.required else "")
+    value = current or definition.default
+    widget_key = f"{key}_{definition.key}"
+    if definition.field_type == "long_text":
+        return st.text_area(label, value=value, key=widget_key)
+    if definition.field_type == "date":
+        try:
+            initial = dt.date.fromisoformat(value) if value else None
+        except ValueError:
+            initial = None
+        return st.date_input(label, value=initial, key=widget_key, format="YYYY-MM-DD")
+    if definition.field_type == "dropdown":
+        options = [""] + list(definition.options)
+        index = options.index(value) if value in options else 0
+        return st.selectbox(label, options, index=index, key=widget_key)
+    return st.text_input(label, value=value, key=widget_key)

@@ -5,7 +5,10 @@ A local Windows tool that sends templated business emails (NOC, payment request,
 Full requirements: [docs/PRD.md](docs/PRD.md).
 
 ## Status
-Early development. Milestone M0 (project setup) done.
+Early development.
+- M0 project setup: done
+- M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
+- Next: message types and document generation (M2)
 
 ## Requirements
 - Windows with Microsoft Word installed (used for PDF conversion)
@@ -17,6 +20,20 @@ uv sync
 uv run secretary
 ```
 Or double-click `launch.bat`. The app opens in your browser.
+
+## First-time setup
+1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save.
+2. Store the email password in the Windows credential store (it is never written to a file). In a terminal in the project folder:
+   ```powershell
+   uv run keyring set secretary-smtp <login>
+   ```
+   `<login>` is the login username shown on the Settings page (the sender address if no username is set). You are asked for the password; typing is hidden.
+3. Use **Send test email** on the Settings page to confirm it works.
+
+Passwords can be viewed or removed later in Windows: Control Panel > Credential Manager > Windows Credentials.
+
+## Where data lives
+By default in a `data/` folder next to the project (the database `secretary.db`). Set the `SECRETARY_DATA_DIR` environment variable to use another folder.
 
 ## Develop
 ```powershell
