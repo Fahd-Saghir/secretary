@@ -68,14 +68,16 @@ class Project(Base):
 
 
 class CustomFieldDef(Base):
-    """Admin-defined extra field. `scope` says what it extends (project now,
-    message types in a later milestone)."""
+    """Admin-defined extra field. `scope` says what it extends ("project" or
+    "message_type"); `owner_id` is the message type id for message_type fields
+    and 0 for project fields (shared by all projects)."""
 
     __tablename__ = "custom_field_def"
-    __table_args__ = (UniqueConstraint("scope", "key"),)
+    __table_args__ = (UniqueConstraint("scope", "owner_id", "key"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     scope: Mapped[str] = mapped_column(String(30))
+    owner_id: Mapped[int] = mapped_column(default=0, server_default="0")
     key: Mapped[str] = mapped_column(String(50))
     label: Mapped[str] = mapped_column(String(200))
     field_type: Mapped[str] = mapped_column(String(20))
@@ -83,6 +85,47 @@ class CustomFieldDef(Base):
     default: Mapped[str] = mapped_column(String(500), default="")
     options: Mapped[list] = mapped_column(JSON, default=list)
     position: Mapped[int] = mapped_column(default=0)
+
+
+class MessageType(Base):
+    """A kind of email/document the user can send (NOC, invoice, ...)."""
+
+    __tablename__ = "message_type"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    category: Mapped[str] = mapped_column(String(30), default="other")
+    body_mode: Mapped[str] = mapped_column(String(20), default="editable")
+    tracked_as_invoice: Mapped[bool] = mapped_column(default=False)
+    amount_field_key: Mapped[str] = mapped_column(String(50), default="")
+    due_date_field_key: Mapped[str] = mapped_column(String(50), default="")
+    default_cc: Mapped[str] = mapped_column(Text, default="")
+    archived: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(default=_now)
+
+    templates: Mapped[list[MessageTemplate]] = relationship(
+        back_populates="message_type",
+        cascade="all, delete-orphan",
+        order_by="MessageTemplate.id",
+    )
+
+
+class MessageTemplate(Base):
+    """One language version of a message type: Word template plus email text.
+    Every message type has one primary language and at most one more."""
+
+    __tablename__ = "message_template"
+    __table_args__ = (UniqueConstraint("message_type_id", "language"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    message_type_id: Mapped[int] = mapped_column(ForeignKey("message_type.id"))
+    language: Mapped[str] = mapped_column(String(10))
+    is_primary: Mapped[bool] = mapped_column(default=False)
+    template_file: Mapped[str] = mapped_column(String(500), default="")
+    subject_template: Mapped[str] = mapped_column(Text, default="")
+    body_template: Mapped[str] = mapped_column(Text, default="")
+
+    message_type: Mapped[MessageType] = relationship(back_populates="templates")
 
 
 class Setting(Base):

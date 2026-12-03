@@ -1,0 +1,123 @@
+import datetime as dt
+from pathlib import Path
+
+import pytest
+from docx import Document
+
+from secretary.db.models import Client, Contact, Project
+from secretary.services import documents
+from secretary.services.documents import RenderError
+
+SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
+
+
+def _context(**overrides):
+    client = Client(name="Acme Co", abbreviation="ACME")
+    project = Project(
+        name="Marina Tower",
+        code="MT-01",
+        notes="",
+        custom_values={"po_number": "PO-9"},
+    )
+    contacts = [Contact(name="Sam Carter", email="sam@a.com", role="Engineer")]
+    params = {"work_description": "Cabling\nTesting", "valid_until": "2026-12-31"}
+    context = documents.build_context(
+        client,
+        project,
+        contacts,
+        dt.date(2026, 12, 4),
+        "NOC-0001",
+        "NOC for Marina Tower",
+        "Please find the NOC attached.",
+        params,
+    )
+    context.update(overrides)
+    return context
+
+
+def _text(path) -> str:
+    doc = Document(str(path))
+    return "\n".join(p.text for p in doc.paragraphs)
+
+
+def test_context_dates_and_project_fields():
+    ctx = _context()
+    assert ctx["date"] == "04/12/2026"
+    assert ctx["date_long"] == "4 December 2026"
+    assert ctx["date_iso"] == "2026-12-04"
+    assert ctx["project"]["po_number"] == "PO-9"
+    assert ctx["contact"]["name"] == "Sam Carter"
+
+
+def test_render_text_ok_and_strict():
+    ctx = _context()
+    assert documents.render_text("Hi {{ contact.name }} re {{ ref }}", ctx) == (
+        "Hi Sam Carter re NOC-0001"
+    )
+    with pytest.raises(RenderError, match="Unknown placeholder"):
+        documents.render_text("Hi {{ nope }}", ctx)
+    with pytest.raises(RenderError, match="syntax"):
+        documents.render_text("Hi {{ ", ctx)
+
+
+def test_render_english_docx(tmp_path):
+    out = documents.render_docx(
+        SAMPLES / "sample_noc_en.docx", _context(), tmp_path / "o.docx"
+    )
+    text = _text(out)
+    assert "Ref: NOC-0001" in text
+    assert "To: Sam Carter, Engineer" in text
+    assert "Please find the NOC attached." in text
+    assert "Cabling" in text and "Testing" in text  # line break kept
+    assert "{{" not in text
+
+
+def test_render_arabic_docx_keeps_arabic_and_rtl(tmp_path):
+    ctx = _context(subject="إشعار عدم ممانعة", body="مرحبا بكم")
+    ctx["client"] = {"name": "شركة الخليج", "abbreviation": "GULF"}
+    out = documents.render_docx(
+        SAMPLES / "sample_noc_ar.docx", ctx, tmp_path / "o.docx"
+    )
+    text = _text(out)
+    assert "المرجع: NOC-0001" in text
+    assert "إشعار عدم ممانعة" in text
+    assert "شركة الخليج" in text
+    assert "{{" not in text
+    # paragraphs stay right-to-left after rendering
+    assert all(
+        p._p.pPr.find(
+            "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}bidi"
+        )
+        is not None
+        for p in Document(str(out)).paragraphs
+        if p.text
+    )
+
+
+def test_missing_value_in_docx_is_a_clear_error(tmp_path):
+    ctx = _context()
+    del ctx["work_description"]
+    with pytest.raises(RenderError, match="work_description"):
+        documents.render_docx(SAMPLES / "sample_noc_en.docx", ctx, tmp_path / "o.docx")
+
+
+def test_docx_variables():
+    assert {"ref", "project", "client"} <= documents.docx_variables(
+        SAMPLES / "sample_noc_en.docx"
+    )
+
+
+@pytest.mark.skipif(
+    not documents.word_available(), reason="Microsoft Word not installed"
+)
+@pytest.mark.parametrize("name", ["sample_noc_en.docx", "sample_noc_ar.docx"])
+def test_pdf_conversion_with_word(tmp_path, name):
+    docx = documents.render_docx(SAMPLES / name, _context(), tmp_path / "o.docx")
+    pdf = documents.convert_to_pdf(docx, tmp_path / "o.pdf")
+    assert pdf.read_bytes().startswith(b"%PDF")
+
+
+def test_pdf_conversion_without_word_is_a_clear_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "word_available", lambda: False)
+    with pytest.raises(RenderError, match="Microsoft Word is required"):
+        documents.convert_to_pdf(tmp_path / "a.docx", tmp_path / "a.pdf")

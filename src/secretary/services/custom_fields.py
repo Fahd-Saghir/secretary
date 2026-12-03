@@ -12,8 +12,28 @@ from sqlalchemy.orm import Session
 from secretary.db.models import CustomFieldDef
 
 FIELD_TYPES = ("text", "long_text", "number", "date", "dropdown")
-SCOPES = ("project",)
+SCOPES = ("project", "message_type")
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+# Placeholder names the program fills itself; custom message fields can't reuse them.
+RESERVED_KEYS = frozenset(
+    {
+        "client",
+        "project",
+        "contact",
+        "contacts",
+        "date",
+        "date_long",
+        "date_iso",
+        "ref",
+        "subject",
+        "body",
+    }
+)
+
+
+# Built-in project attributes available as project.<name> in templates.
+PROJECT_RESERVED_KEYS = frozenset({"name", "code", "notes"})
 
 
 def make_key(label: str) -> str:
@@ -24,11 +44,13 @@ def make_key(label: str) -> str:
     return key
 
 
-def list_definitions(session: Session, scope: str) -> list[CustomFieldDef]:
+def list_definitions(
+    session: Session, scope: str, owner_id: int = 0
+) -> list[CustomFieldDef]:
     return list(
         session.scalars(
             select(CustomFieldDef)
-            .where(CustomFieldDef.scope == scope)
+            .where(CustomFieldDef.scope == scope, CustomFieldDef.owner_id == owner_id)
             .order_by(CustomFieldDef.position, CustomFieldDef.id)
         )
     )
@@ -43,6 +65,7 @@ def create_definition(
     default: str = "",
     options: list[str] | None = None,
     key: str = "",
+    owner_id: int = 0,
 ) -> CustomFieldDef:
     if scope not in SCOPES:
         raise ValueError(f"Unknown scope '{scope}'.")
@@ -56,18 +79,29 @@ def create_definition(
         raise ValueError(
             "Key must start with a letter and use only a-z, 0-9 and underscores."
         )
+    reserved = {
+        "message_type": RESERVED_KEYS,
+        "project": PROJECT_RESERVED_KEYS,
+    }[scope]
+    if key in reserved:
+        raise ValueError(
+            f"'{key}' is filled in by the program; choose a different label or key."
+        )
     if session.scalar(
         select(CustomFieldDef).where(
-            CustomFieldDef.scope == scope, CustomFieldDef.key == key
+            CustomFieldDef.scope == scope,
+            CustomFieldDef.owner_id == owner_id,
+            CustomFieldDef.key == key,
         )
     ):
         raise ValueError(f"A field with key '{key}' already exists.")
     options = [o.strip() for o in (options or []) if o.strip()]
     if field_type == "dropdown" and not options:
         raise ValueError("A dropdown needs at least one option.")
-    count = len(list_definitions(session, scope))
+    count = len(list_definitions(session, scope, owner_id))
     definition = CustomFieldDef(
         scope=scope,
+        owner_id=owner_id,
         key=key,
         label=label,
         field_type=field_type,
@@ -90,7 +124,7 @@ def move_definition(
     session: Session, definition: CustomFieldDef, direction: int
 ) -> None:
     """Swap with the neighbour above (-1) or below (+1)."""
-    ordered = list_definitions(session, definition.scope)
+    ordered = list_definitions(session, definition.scope, definition.owner_id)
     for i, item in enumerate(ordered):
         item.position = i
     index = ordered.index(definition)
