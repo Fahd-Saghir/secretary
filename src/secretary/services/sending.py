@@ -34,6 +34,7 @@ from secretary.db.models import (
 )
 from secretary.services import (
     archive,
+    cover,
     custom_fields,
     documents,
     invoices,
@@ -285,13 +286,14 @@ def _deliver(
             raise documents.RenderError(files.pdf_error)
 
         rtl = doc.language in mts.RTL_LANGUAGES
+        note = cover.render_cover_note(doc.language, rendered.context)
         message = smtp.build_message(
             settings,
             to=doc.to_addresses,
             cc=doc.cc_addresses,
             subject=doc.subject,
-            body=doc.body,
-            html=html.escape(doc.body).replace("\n", "<br>") if rtl else None,
+            body=note,
+            html=html.escape(note).replace("\n", "<br>") if rtl else None,
             rtl=rtl,
             pdf=(pdf_path.name, pdf_path.read_bytes()),
         )

@@ -1,6 +1,6 @@
 import streamlit as st
 
-from secretary.services import backup, custom_fields, smtp
+from secretary.services import backup, cover, custom_fields, smtp
 from secretary.services import message_types as mts
 from secretary.services.settings import (
     SECURITY_MODES,
@@ -168,4 +168,28 @@ for code, language in mts.LANGUAGES.items():
                     else ""
                 )
                 flash("success", f"{language} letter template saved." + note)
+                st.rerun()
+
+# ---- email cover note --------------------------------------------------------
+st.subheader("Email note")
+st.caption(
+    "The email body is only this short note; the full letter is the attached PDF. "
+    "You can use `{{ contact.name }}`, `{{ ref }}`, `{{ project.name }}` and "
+    "`{{ client.name }}`. Leave empty to restore the default."
+)
+for code, language in mts.LANGUAGES.items():
+    with st.form(f"cover_{code}", border=True):
+        note = st.text_area(
+            language,
+            value=cover.get_cover_note(code),
+            height=140,
+            key=f"cover_text_{code}",
+        )
+        if st.form_submit_button("Save"):
+            try:
+                cover.save_cover_note(code, note)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                flash("success", f"{language} email note saved.")
                 st.rerun()
