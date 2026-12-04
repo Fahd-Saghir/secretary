@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import JSON, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -122,6 +122,55 @@ class MessageTemplate(Base):
     body_template: Mapped[str] = mapped_column(Text, default="")
 
     message_type: Mapped[MessageType] = relationship(back_populates="templates")
+
+
+class RefSequence(Base):
+    """Last sequence number handed out for a message type."""
+
+    __tablename__ = "ref_sequence"
+
+    message_type_id: Mapped[int] = mapped_column(
+        ForeignKey("message_type.id"), primary_key=True
+    )
+    last_value: Mapped[int] = mapped_column(default=0)
+
+
+class Document(Base):
+    """One send attempt: what was sent, to whom, and what happened. This is
+    also the send log. A row is written (with its ref) before anything is
+    rendered or sent, so a ref number is never lost or reused."""
+
+    __tablename__ = "document"
+    __table_args__ = (
+        Index("ix_document_client", "client_id", "created_at"),
+        Index("ix_document_project", "project_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ref: Mapped[str] = mapped_column(String(100), unique=True)
+    message_type_id: Mapped[int] = mapped_column(ForeignKey("message_type.id"))
+    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"))
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
+    language: Mapped[str] = mapped_column(String(10))
+    doc_date: Mapped[dt.date]
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    subject: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    to_addresses: Mapped[list] = mapped_column(JSON, default=list)
+    cc_addresses: Mapped[list] = mapped_column(JSON, default=list)
+    bcc_address: Mapped[str] = mapped_column(String(320), default="")
+    # pending (in progress or interrupted), sent, partial (some recipients
+    # refused) or failed
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    error: Mapped[str] = mapped_column(Text, default="")
+    docx_file: Mapped[str] = mapped_column(String(500), default="")
+    pdf_file: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(default=_now)
+    sent_at: Mapped[dt.datetime | None] = mapped_column(default=None)
+
+    message_type: Mapped[MessageType] = relationship()
+    client: Mapped[Client] = relationship()
+    project: Mapped[Project] = relationship()
 
 
 class Setting(Base):

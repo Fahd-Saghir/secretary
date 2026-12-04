@@ -1,0 +1,99 @@
+"""The send screen end to end, with a fake SMTP server and no real Word."""
+
+from pathlib import Path
+
+import pytest
+import streamlit as st
+from sqlalchemy import func, select
+from streamlit.testing.v1 import AppTest
+
+import secretary.ui
+from secretary.db import init_db, make_engine, session_scope
+from secretary.db.models import Document
+from secretary.services import directory, documents, smtp
+from secretary.services import message_types as mts
+from secretary.services.settings import SmtpSettings, save_smtp
+
+PAGES = Path(secretary.ui.__file__).parent / "pages"
+SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
+
+
+@pytest.fixture
+def app_data(tmp_path, monkeypatch, smtp_server):
+    handler, port = smtp_server
+    monkeypatch.setenv("SECRETARY_DATA_DIR", str(tmp_path))
+    st.cache_resource.clear()
+    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
+    monkeypatch.setattr(documents, "word_available", lambda: True)
+    monkeypatch.setattr(
+        documents,
+        "convert_to_pdf",
+        lambda docx, pdf, timeout=0: Path(pdf).write_bytes(b"%PDF") or Path(pdf),
+    )
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        save_smtp(
+            s,
+            SmtpSettings(
+                host="127.0.0.1",
+                port=port,
+                security="none",
+                sender_address="me@test.com",
+                bcc_address="archive@test.com",
+            ),
+        )
+        client = directory.create_client(s, "Acme")
+        directory.create_project(s, client, "Tower")
+        directory.create_contact(s, client, "Sam Carter", "sam@x.com")
+        mt = mts.create_message_type(s, "NOC", "noc", "editable", "en")
+        mts.add_field(s, mt, "Work Description", "long_text", required=True)
+        mts.add_field(s, mt, "Valid Until", "date")
+        template = mt.templates[0]
+        mts.store_template_file(
+            s, template, (SAMPLES / "sample_noc_en.docx").read_bytes()
+        )
+        mts.update_template_texts(
+            s, template, "NOC {{ project.name }}", "Dear {{ contact.name }}"
+        )
+    engine.dispose()
+    yield handler, tmp_path
+    st.cache_resource.clear()
+
+
+def _send_once(handler):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+
+    at.multiselect[0].select(1)  # To: Sam (contact id 1)
+    at.run()
+    assert any("required" in i.value for i in at.info)  # work description empty
+
+    at.text_area(key="p0_1_work_description").input("Cabling and testing")
+    at.run()
+    assert not at.exception
+    body = next(t for t in at.text_area if t.label == "Email text")
+    assert body.value == "Dear Sam Carter"
+    assert next(t for t in at.text_input if t.label == "Subject").value == "NOC Tower"
+
+    next(b for b in at.button if b.label == "Send").click().run()
+    assert not at.exception and not at.error
+    assert any("Reference 01-0001" in s.value for s in at.success)
+    assert len(handler.envelopes) == 1
+
+
+def test_send_screen_end_to_end(app_data):
+    handler, _ = app_data
+    _send_once(handler)
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert s.scalar(select(func.count()).select_from(Document)) == 1
+    engine.dispose()
+
+
+def test_send_log_shows_the_sent_message(app_data):
+    handler, _ = app_data
+    _send_once(handler)
+    at = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
+    assert not at.exception
+    assert at.dataframe[0].value.iloc[0]["Ref"] == "01-0001"

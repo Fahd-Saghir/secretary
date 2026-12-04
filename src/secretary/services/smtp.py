@@ -64,6 +64,7 @@ def build_message(
     cc: list[str] | None = None,
     html: str | None = None,
     rtl: bool = False,
+    pdf: tuple[str, bytes] | None = None,
 ) -> EmailMessage:
     """Build a UTF-8 message (Arabic safe). BCC is not a header: pass it to
     send_message(), which puts it in the envelope only."""
@@ -77,6 +78,10 @@ def build_message(
     if html is not None:
         direction = ' dir="rtl"' if rtl else ""
         msg.add_alternative(f"<div{direction}>{html}</div>", subtype="html")
+    if pdf is not None:  # (filename, content)
+        msg.add_attachment(
+            pdf[1], maintype="application", subtype="pdf", filename=pdf[0]
+        )
     return msg
 
 

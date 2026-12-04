@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import datetime as dt
 import gc
+import subprocess
 import sys
+import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from docxtpl import DocxTemplate, Listing
@@ -19,6 +22,7 @@ class RenderError(ValueError):
 
 
 _WD_FORMAT_PDF = 17  # Word's wdFormatPDF
+PDF_TIMEOUT_SECONDS = 120
 
 _env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
 
@@ -152,31 +156,41 @@ def word_available() -> bool:
     return True
 
 
-def convert_to_pdf(docx_path: Path | str, pdf_path: Path | str) -> Path:
-    """Convert with Microsoft Word. Safe to call from a worker thread."""
-    if not word_available():
-        raise RenderError(
-            "Microsoft Word is required to create PDFs but was not found."
-        )
+def _word_pids() -> set[int]:
+    """Process ids of all running Word instances."""
+    out = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq WINWORD.EXE", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    return {
+        int(line.split(",")[1].strip('"')) for line in out.splitlines() if "," in line
+    }
+
+
+def _convert(docx_path: Path, pdf_path: Path, word_pids: list, errors: list) -> None:
+    """Runs in a worker thread. Records Word's process id so a hung Word can be
+    killed, and any failure in `errors` (exceptions do not cross threads)."""
     import pythoncom
     import win32com.client
 
-    docx_path = Path(docx_path).resolve()
-    pdf_path = Path(pdf_path).resolve()
-    pdf_path.parent.mkdir(parents=True, exist_ok=True)
-    pdf_path.unlink(missing_ok=True)  # a leftover file must not look like success
     pythoncom.CoInitialize()
     word = document = None
     try:
+        before = _word_pids()
         # DispatchEx starts a private, hidden Word. It never touches (or quits)
         # a Word the user already has open.
         word = win32com.client.DispatchEx("Word.Application")
         word.Visible = False
         word.DisplayAlerts = 0
+        new = _word_pids() - before
+        if len(new) == 1:  # only ever kill a process we are sure is ours
+            word_pids.extend(new)
         document = word.Documents.Open(str(docx_path), ReadOnly=True)
         document.SaveAs2(str(pdf_path), FileFormat=_WD_FORMAT_PDF)
-    except Exception as e:  # COM errors are varied; report plainly
-        raise RenderError(f"Word could not create the PDF: {e}") from e
+    except Exception as e:  # noqa: BLE001 - COM errors are varied; report plainly
+        errors.append(RenderError(f"Word could not create the PDF: {e}"))
     finally:
         try:
             if document is not None:
@@ -193,6 +207,67 @@ def convert_to_pdf(docx_path: Path | str, pdf_path: Path | str) -> Path:
         word = None
         gc.collect()
         pythoncom.CoUninitialize()
+
+
+def convert_to_pdf(
+    docx_path: Path | str,
+    pdf_path: Path | str,
+    timeout: float = PDF_TIMEOUT_SECONDS,
+) -> Path:
+    """Convert with Microsoft Word. If Word hangs (a dialog nobody can see),
+    it is killed after `timeout` seconds and a RenderError is raised."""
+    if not word_available():
+        raise RenderError(
+            "Microsoft Word is required to create PDFs but was not found."
+        )
+    docx_path = Path(docx_path).resolve()
+    pdf_path = Path(pdf_path).resolve()
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.unlink(missing_ok=True)  # a leftover file must not look like success
+
+    word_pids: list[int] = []
+    errors: list[RenderError] = []
+    worker = threading.Thread(
+        target=_convert, args=(docx_path, pdf_path, word_pids, errors), daemon=True
+    )
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        for pid in word_pids:  # /T also stops anything Word started
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+            )
+        worker.join(10)
+        raise RenderError(
+            f"Word did not respond within {int(timeout)} seconds, so the PDF "
+            "was not created."
+        )
+    if errors:
+        raise errors[0]
     if not pdf_path.exists():
         raise RenderError("Word did not produce a PDF file.")
     return pdf_path
+
+
+@dataclass
+class RenderedFiles:
+    docx_path: Path
+    pdf_path: Path | None
+    pdf_error: str = ""
+
+
+def render_files(
+    template_path: Path | str, context: dict, out_dir: Path, stem: str
+) -> RenderedFiles:
+    """Fill the Word template and convert it to PDF. A Word problem is reported
+    in `pdf_error` so the Word file is still available; template problems
+    raise RenderError."""
+    docx_path = render_docx(template_path, context, out_dir / f"{stem}.docx")
+    result = RenderedFiles(docx_path, None)
+    try:
+        result.pdf_path = convert_to_pdf(docx_path, out_dir / f"{stem}.pdf")
+    except RenderError as e:
+        result.pdf_error = str(e)
+    return result

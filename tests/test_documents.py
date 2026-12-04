@@ -158,3 +158,21 @@ def test_unreadable_word_file_is_a_render_error(tmp_path):
 def test_subject_is_collapsed_to_one_line():
     ctx = _context(work="line one\r\nBcc: evil@x.com")
     assert documents.render_subject("S {{ work }}", ctx) == "S line one Bcc: evil@x.com"
+
+
+def test_hung_word_is_given_up_on(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(documents, "word_available", lambda: True)
+    monkeypatch.setattr(documents, "_convert", lambda *_: time.sleep(2))
+    with pytest.raises(RenderError, match="did not respond"):
+        documents.convert_to_pdf(tmp_path / "a.docx", tmp_path / "a.pdf", timeout=0.2)
+
+
+def test_stale_pdf_is_removed_before_conversion(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "word_available", lambda: True)
+    monkeypatch.setattr(documents, "_convert", lambda *_: None)  # produces nothing
+    old = tmp_path / "a.pdf"
+    old.write_bytes(b"old")
+    with pytest.raises(RenderError, match="did not produce"):
+        documents.convert_to_pdf(tmp_path / "a.docx", old)
