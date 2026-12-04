@@ -6,20 +6,34 @@ Records are archived rather than deleted so history stays intact.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from secretary.db.models import Client, Contact, Project
+from secretary.services import custom_fields
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PROJECT_STATUSES = ("active", "closed")
 
+NAME_MAX = 200
+CODE_MAX = 50
+ABBREVIATION_MAX = 20
 
-def _required(value: str, label: str) -> str:
+
+def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
     value = (value or "").strip()
     if not value:
         raise ValueError(f"{label} is required.")
+    return _limited(value, label, max_len)
+
+
+def _limited(value: str, label: str, max_len: int) -> str:
+    # SQLite does not enforce column lengths, so enforce them here.
+    if len(value) > max_len:
+        raise ValueError(f"{label} must be at most {max_len} characters.")
     return value
 
 
@@ -27,21 +41,58 @@ def valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match((email or "").strip()))
 
 
+def _same_key(text: str) -> str:
+    """Comparison key for duplicate checks: ignores case, Unicode form,
+    Arabic diacritics and tatweel."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(c for c in text if c != "ـ" and unicodedata.category(c) != "Mn")
+
+
+def _find_duplicate(
+    session: Session, column, name: str, *conditions, exclude_id: int | None = None
+):
+    """Return the id of a row whose `column` matches `name` (loosely), if any."""
+    stmt = select(column.class_.id, column).where(*conditions)
+    wanted = _same_key(name)
+    for row_id, value in session.execute(stmt):
+        if row_id != exclude_id and _same_key(value) == wanted:
+            return row_id
+    return None
+
+
+def _flush(session: Session, message: str) -> None:
+    """Flush, turning a database uniqueness clash (e.g. a race between two
+    browser tabs) into the same friendly error as the checks above."""
+    try:
+        session.flush()
+    except IntegrityError:
+        raise ValueError(message) from None
+
+
+def _require_active(client: Client) -> None:
+    if client.archived:
+        raise ValueError(f"Client '{client.name}' is archived. Restore it first.")
+
+
 # ---- clients ----------------------------------------------------------------
+
+
+def _clash_message(name: str) -> str:
+    return f"A client named '{name}' already exists (it may be archived)."
 
 
 def create_client(
     session: Session, name: str, abbreviation: str = "", notes: str = ""
 ) -> Client:
     name = _required(name, "Client name")
-    exists = session.scalar(
-        select(Client).where(func.lower(Client.name) == name.lower())
+    abbreviation = _limited(
+        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if exists:
-        raise ValueError(f"A client named '{name}' already exists.")
-    client = Client(name=name, abbreviation=abbreviation.strip().upper(), notes=notes)
+    if _find_duplicate(session, Client.name, name):
+        raise ValueError(_clash_message(name))
+    client = Client(name=name, abbreviation=abbreviation, notes=notes)
     session.add(client)
-    session.flush()
+    _flush(session, _clash_message(name))
     return client
 
 
@@ -49,17 +100,15 @@ def update_client(
     session: Session, client: Client, name: str, abbreviation: str, notes: str
 ) -> Client:
     name = _required(name, "Client name")
-    clash = session.scalar(
-        select(Client).where(
-            func.lower(Client.name) == name.lower(), Client.id != client.id
-        )
+    abbreviation = _limited(
+        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if clash:
-        raise ValueError(f"A client named '{name}' already exists.")
+    if _find_duplicate(session, Client.name, name, exclude_id=client.id):
+        raise ValueError(_clash_message(name))
     client.name = name
-    client.abbreviation = abbreviation.strip().upper()
+    client.abbreviation = abbreviation
     client.notes = notes
-    session.flush()
+    _flush(session, _clash_message(name))
     return client
 
 
@@ -76,10 +125,10 @@ def list_clients(session: Session, include_archived: bool = False) -> list[Clien
 def _check_contact(
     session: Session, client_id: int, email: str, exclude_id: int | None = None
 ) -> str:
-    email = _required(email, "Email").lower()
+    email = _required(email, "Email", 320).lower()
     if not valid_email(email):
         raise ValueError(f"'{email}' is not a valid email address.")
-    stmt = select(Contact).where(
+    stmt = select(Contact.id).where(
         Contact.client_id == client_id, func.lower(Contact.email) == email
     )
     if exclude_id is not None:
@@ -97,13 +146,18 @@ def create_contact(
     role: str = "",
     language: str = "",
 ) -> Contact:
+    _require_active(client)
     name = _required(name, "Contact name")
     email = _check_contact(session, client.id, email)
     contact = Contact(
-        client_id=client.id, name=name, email=email, role=role, language=language
+        client_id=client.id,
+        name=name,
+        email=email,
+        role=_limited(role, "Role", NAME_MAX),
+        language=language,
     )
     session.add(contact)
-    session.flush()
+    _flush(session, f"This client already has a contact with email {email}.")
     return contact
 
 
@@ -115,11 +169,14 @@ def update_contact(
     role: str,
     language: str,
 ) -> Contact:
-    contact.name = _required(name, "Contact name")
-    contact.email = _check_contact(session, contact.client_id, email, contact.id)
+    name = _required(name, "Contact name")
+    email = _check_contact(session, contact.client_id, email, contact.id)
+    role = _limited(role, "Role", NAME_MAX)
+    contact.name = name
+    contact.email = email
     contact.role = role
     contact.language = language
-    session.flush()
+    _flush(session, f"This client already has a contact with email {email}.")
     return contact
 
 
@@ -139,6 +196,15 @@ def list_contacts(
 # ---- projects ---------------------------------------------------------------
 
 
+def _project_clash(name: str) -> str:
+    return f"This client already has a project named '{name}' (it may be archived)."
+
+
+def _project_values(session: Session, custom_values: dict | None) -> dict:
+    definitions = custom_fields.list_definitions(session, "project")
+    return custom_fields.normalize_values(definitions, custom_values or {})
+
+
 def create_project(
     session: Session,
     client: Client,
@@ -147,23 +213,20 @@ def create_project(
     notes: str = "",
     custom_values: dict | None = None,
 ) -> Project:
+    _require_active(client)
     name = _required(name, "Project name")
-    exists = session.scalar(
-        select(Project).where(
-            Project.client_id == client.id, func.lower(Project.name) == name.lower()
-        )
-    )
-    if exists:
-        raise ValueError(f"This client already has a project named '{name}'.")
+    code = _limited(code.strip(), "Project code", CODE_MAX)
+    if _find_duplicate(session, Project.name, name, Project.client_id == client.id):
+        raise ValueError(_project_clash(name))
     project = Project(
         client_id=client.id,
         name=name,
-        code=code.strip(),
+        code=code,
         notes=notes,
-        custom_values=custom_values or {},
+        custom_values=_project_values(session, custom_values),
     )
     session.add(project)
-    session.flush()
+    _flush(session, _project_clash(name))
     return project
 
 
@@ -177,23 +240,24 @@ def update_project(
     custom_values: dict,
 ) -> Project:
     name = _required(name, "Project name")
+    code = _limited(code.strip(), "Project code", CODE_MAX)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
-    clash = session.scalar(
-        select(Project).where(
-            Project.client_id == project.client_id,
-            func.lower(Project.name) == name.lower(),
-            Project.id != project.id,
-        )
-    )
-    if clash:
-        raise ValueError(f"This client already has a project named '{name}'.")
+    if _find_duplicate(
+        session,
+        Project.name,
+        name,
+        Project.client_id == project.client_id,
+        exclude_id=project.id,
+    ):
+        raise ValueError(_project_clash(name))
+    values = _project_values(session, custom_values)
     project.name = name
-    project.code = code.strip()
+    project.code = code
     project.notes = notes
     project.status = status
-    project.custom_values = custom_values
-    session.flush()
+    project.custom_values = values
+    _flush(session, _project_clash(name))
     return project
 
 
@@ -211,5 +275,10 @@ def list_projects(
 
 
 def set_archived(session: Session, record: Client | Contact | Project, flag: bool):
+    """Archive or restore. Archiving a client hides it (and so its contacts and
+    projects) without touching them; a contact or project cannot be restored
+    while its client is archived."""
+    if not flag and not isinstance(record, Client):
+        _require_active(record.client)
     record.archived = flag
     session.flush()

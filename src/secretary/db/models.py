@@ -26,12 +26,8 @@ class Client(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    contacts: Mapped[list[Contact]] = relationship(
-        back_populates="client", cascade="all, delete-orphan"
-    )
-    projects: Mapped[list[Project]] = relationship(
-        back_populates="client", cascade="all, delete-orphan"
-    )
+    contacts: Mapped[list[Contact]] = relationship(back_populates="client")
+    projects: Mapped[list[Project]] = relationship(back_populates="client")
 
 
 class Contact(Base):

@@ -5,9 +5,10 @@ from __future__ import annotations
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formataddr
+from email.utils import formataddr, getaddresses
 
 import keyring
+from keyring.errors import KeyringError
 
 from secretary.services.settings import SmtpSettings
 
@@ -26,14 +27,26 @@ def credential_hint(login: str) -> str:
     )
 
 
+class SmtpSendError(RuntimeError):
+    """The server accepted the message but refused some recipients."""
+
+
 def get_password(login: str) -> str | None:
     if not login:
         return None
-    return keyring.get_password(KEYRING_SERVICE, login)
+    try:
+        return keyring.get_password(KEYRING_SERVICE, login)
+    except KeyringError as e:
+        raise MissingPasswordError(
+            f"The Windows credential store could not be read: {e}"
+        ) from e
 
 
 def password_is_set(login: str) -> bool:
-    return bool(get_password(login))
+    try:
+        return bool(get_password(login))
+    except MissingPasswordError:
+        return False
 
 
 def build_message(
@@ -60,22 +73,26 @@ def build_message(
     return msg
 
 
-def send_message(
-    settings: SmtpSettings, msg: EmailMessage, bcc: list[str] | None = None
-) -> None:
+def _envelope_recipients(settings: SmtpSettings, msg: EmailMessage) -> list[str]:
+    """To + Cc + the configured BCC address, de-duplicated. The BCC address is
+    only in the envelope, never in a header."""
+    found = getaddresses((msg.get_all("To") or []) + (msg.get_all("Cc") or []))
+    addresses = [addr for _name, addr in found if addr]
+    if settings.bcc_address:
+        addresses.append(settings.bcc_address)
+    unique = list({a.lower(): a for a in addresses}.values())
+    if not unique:
+        raise ValueError("No recipients.")
+    return unique
+
+
+def send_message(settings: SmtpSettings, msg: EmailMessage) -> None:
     """Send a message built by build_message(). The configured BCC address is
-    always added. Raises on any failure."""
+    always added. Raises on any failure, including partly refused recipients."""
     password = get_password(settings.login)
     if not password:
         raise MissingPasswordError(credential_hint(settings.login))
-
-    recipients = [a.strip() for h in ("To", "Cc") for a in (msg[h] or "").split(",")]
-    recipients = [a for a in recipients if a]
-    recipients += list(bcc or [])
-    if settings.bcc_address:
-        recipients.append(settings.bcc_address)
-    if not recipients:
-        raise ValueError("No recipients.")
+    recipients = _envelope_recipients(settings, msg)
 
     context = ssl.create_default_context()
     if settings.security == "ssl":
@@ -88,7 +105,13 @@ def send_message(
         if settings.security == "starttls":
             server.starttls(context=context)
         server.login(settings.login, password)
-        server.send_message(msg, from_addr=settings.sender_address, to_addrs=recipients)
+        refused = server.send_message(
+            msg, from_addr=settings.sender_address, to_addrs=recipients
+        )
+    if refused:
+        raise SmtpSendError(
+            "The server refused these recipients: " + ", ".join(sorted(refused))
+        )
 
 
 def send_test_email(settings: SmtpSettings, to: str) -> None:
