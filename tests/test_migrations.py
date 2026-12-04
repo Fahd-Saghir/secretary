@@ -2,7 +2,7 @@ from alembic import command
 from sqlalchemy import text
 
 from secretary.db import make_engine
-from secretary.db.session import alembic_config
+from secretary.db.session import alembic_config, init_db
 
 
 def test_upgrade_0002_keeps_existing_project_fields(tmp_path):
@@ -32,3 +32,18 @@ def test_upgrade_0002_keeps_existing_project_fields(tmp_path):
         }
         assert {"message_type", "message_template"} <= tables
     engine.dispose()
+
+
+def test_init_db_backs_up_an_old_database_but_not_a_new_one(tmp_path):
+    path = tmp_path / "s.db"
+    engine = make_engine(path)
+    init_db(engine)  # fresh database: nothing to protect
+    assert not list(tmp_path.glob("*.bak"))
+    engine.dispose()
+
+    old = make_engine(tmp_path / "old.db")
+    with old.begin() as conn:
+        command.upgrade(alembic_config(conn), "0001")
+    init_db(old)
+    assert len(list(tmp_path.glob("old.db.before-*.bak"))) == 1
+    old.dispose()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from secretary.db.models import (
 )
 from secretary.db.session import data_dir
 from secretary.services import custom_fields, documents
-from secretary.services.directory import valid_email
+from secretary.services.directory import find_duplicate, valid_email
 
 CATEGORIES = {
     "invoice": "Invoice",
@@ -35,8 +36,9 @@ BODY_MODES = {
     "free": "Free text typed each time",
 }
 LANGUAGES = {"en": "English", "ar": "Arabic"}
-RTL_LANGUAGES = frozenset({"ar"})
 SCOPE = "message_type"
+NAME_MAX = 200
+MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
 
 
 def templates_root() -> Path:
@@ -64,15 +66,16 @@ def _check_basics(session, name, category, body_mode, exclude_id=None) -> str:
     name = (name or "").strip()
     if not name:
         raise ValueError("Name is required.")
+    if len(name) > NAME_MAX:
+        raise ValueError(f"Name must be at most {NAME_MAX} characters.")
     if category not in CATEGORIES:
         raise ValueError("Unknown category.")
     if body_mode not in BODY_MODES:
         raise ValueError("Unknown body mode.")
-    stmt = select(MessageType).where(func.lower(MessageType.name) == name.lower())
-    if exclude_id is not None:
-        stmt = stmt.where(MessageType.id != exclude_id)
-    if session.scalar(stmt):
-        raise ValueError(f"A message type named '{name}' already exists.")
+    if find_duplicate(session, MessageType.name, name, exclude_id=exclude_id):
+        raise ValueError(
+            f"A message type named '{name}' already exists (it may be archived)."
+        )
     return name
 
 
@@ -108,10 +111,12 @@ def update_message_type(
     body_mode: str,
     default_cc: str,
 ) -> MessageType:
-    mt.name = _check_basics(session, name, category, body_mode, mt.id)
+    name = _check_basics(session, name, category, body_mode, mt.id)
+    default_cc = _check_cc(default_cc)  # validate everything before changing anything
+    mt.name = name
     mt.category = category
     mt.body_mode = body_mode
-    mt.default_cc = _check_cc(default_cc)
+    mt.default_cc = default_cc
     session.flush()
     return mt
 
@@ -128,10 +133,6 @@ def set_archived(session: Session, mt: MessageType, flag: bool) -> None:
     session.flush()
 
 
-def default_cc_list(mt: MessageType) -> list[str]:
-    return [a.strip() for a in mt.default_cc.split(",") if a.strip()]
-
-
 # ---- languages and templates ------------------------------------------------
 
 
@@ -144,13 +145,6 @@ def add_secondary_language(session: Session, mt: MessageType, language: str):
     mt.templates.append(template)
     session.flush()
     return template
-
-
-def remove_secondary_language(session: Session, mt: MessageType) -> None:
-    secondary = [t for t in mt.templates if not t.is_primary]
-    for template in secondary:
-        mt.templates.remove(template)
-    session.flush()
 
 
 def update_template_texts(
@@ -169,6 +163,8 @@ def store_template_file(
 ) -> set[str]:
     """Save an uploaded .docx for this language. Returns the placeholder names
     the file uses so the caller can warn about unknown ones."""
+    if len(content) > MAX_TEMPLATE_BYTES:
+        raise ValueError("That file is too large (the limit is 10 MB).")
     try:
         Document(io.BytesIO(content))  # parses the file; fails if not a real .docx
     except Exception:  # noqa: BLE001 - python-docx raises several error types
@@ -176,14 +172,17 @@ def store_template_file(
     relative = f"{template.message_type_id}/{template.language}.docx"
     target = templates_root() / relative
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+    # Check the new file under a temporary name, so a bad upload can never
+    # damage the template that already works.
+    staged = target.with_name(target.name + ".new")
+    staged.write_bytes(content)
     try:
-        variables = documents.docx_variables(target)
-    except documents.RenderError:
-        target.unlink(missing_ok=True)
-        raise
-    template.template_file = relative
-    session.flush()
+        variables = documents.docx_variables(staged)
+        template.template_file = relative
+        session.flush()
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
     return variables
 
 
@@ -271,7 +270,7 @@ def render_sample(
         "",
         params,
     )
-    context["subject"] = documents.render_text(template.subject_template, context)
+    context["subject"] = documents.render_subject(template.subject_template, context)
     context["body"] = documents.render_text(template.body_template, context)
     docx_path = documents.render_docx(path, context, out_dir / "test.docx")
     result = SampleRender(context["subject"], context["body"], docx_path, None)

@@ -34,7 +34,11 @@ with db() as session:
             custom_fields.move_definition(session, d, 1)
             session.commit()
             st.rerun()
-        if cols[4].button("Delete", key=f"del_{d.id}"):
+        if cols[4].button(
+            "Delete",
+            key=f"del_{d.id}",
+            help="Also removes this field's values from every project.",
+        ):
             custom_fields.delete_definition(session, d)
             session.commit()
             flash("success", f"Field '{d.label}' deleted.")

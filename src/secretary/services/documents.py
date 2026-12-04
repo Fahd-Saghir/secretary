@@ -42,11 +42,12 @@ def build_context(
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
         "client": {"name": client.name, "abbreviation": client.abbreviation},
+        # built-ins last, so a field that shares a built-in name cannot hide it
         "project": {
+            **project.custom_values,
             "name": project.name,
             "code": project.code,
             "notes": project.notes,
-            **project.custom_values,
         },
         "contact": _contact_dict(contacts[0] if contacts else None),
         "contacts": [_contact_dict(c) for c in contacts],
@@ -81,6 +82,14 @@ def render_text(template: str, context: dict) -> str:
         raise RenderError(f"Unknown placeholder: {e.message}") from None
     except TemplateSyntaxError as e:
         raise RenderError(f"Placeholder syntax error: {e.message}") from None
+    except Exception as e:  # noqa: BLE001 - e.g. blocked or failing expressions
+        raise RenderError(f"The text could not be filled in: {e}") from None
+
+
+def render_subject(template: str, context: dict) -> str:
+    """Like render_text, but always one line: line breaks in a value (a
+    multi-line field) must never reach the email header."""
+    return " ".join(render_text(template, context).split())
 
 
 def text_variables(template: str) -> set[str]:
@@ -99,6 +108,8 @@ def docx_variables(template_path: Path | str) -> set[str]:
         raise RenderError(
             f"Placeholder syntax error in the Word file: {e.message}"
         ) from None
+    except Exception as e:  # noqa: BLE001 - missing, corrupt or locked file
+        raise RenderError(f"The Word file could not be read: {e}") from None
 
 
 def render_docx(template_path: Path | str, context: dict, out_path: Path | str) -> Path:
@@ -109,7 +120,7 @@ def render_docx(template_path: Path | str, context: dict, out_path: Path | str) 
     }
     try:
         doc = DocxTemplate(str(template_path))
-        doc.render(values, _env)
+        doc.render(values, _env, autoescape=True)  # keeps & < > in values
     except UndefinedError as e:
         raise RenderError(
             f"Unknown placeholder in the Word file: {e.message}"
@@ -118,6 +129,8 @@ def render_docx(template_path: Path | str, context: dict, out_path: Path | str) 
         raise RenderError(
             f"Placeholder syntax error in the Word file: {e.message}"
         ) from None
+    except Exception as e:  # noqa: BLE001 - e.g. blocked expressions, corrupt file
+        raise RenderError(f"The Word file could not be filled in: {e}") from None
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_path))
@@ -151,6 +164,7 @@ def convert_to_pdf(docx_path: Path | str, pdf_path: Path | str) -> Path:
     docx_path = Path(docx_path).resolve()
     pdf_path = Path(pdf_path).resolve()
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.unlink(missing_ok=True)  # a leftover file must not look like success
     pythoncom.CoInitialize()
     word = document = None
     try:

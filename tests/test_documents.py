@@ -121,3 +121,40 @@ def test_pdf_conversion_without_word_is_a_clear_error(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "word_available", lambda: False)
     with pytest.raises(RenderError, match="Microsoft Word is required"):
         documents.convert_to_pdf(tmp_path / "a.docx", tmp_path / "a.pdf")
+
+
+def test_special_characters_survive_in_word_output(tmp_path):
+    ctx = _context()
+    ctx["client"]["name"] = 'Smith & Sons <Ltd> "x"'
+    out = documents.render_docx(
+        SAMPLES / "sample_noc_en.docx", ctx, tmp_path / "o.docx"
+    )
+    assert 'Smith & Sons <Ltd> "x"' in _text(out)
+
+
+def test_project_field_cannot_hide_builtin_name():
+    project = Project(name="Real", code="C", notes="", custom_values={"name": "Fake"})
+    ctx = documents.build_context(
+        Client(name="A"), project, [], dt.date(2026, 1, 1), "R", "", "", {}
+    )
+    assert ctx["project"]["name"] == "Real"
+
+
+@pytest.mark.parametrize("expression", ["{{ 1/0 }}", "{{ 'a'.__class__ }}"])
+def test_failing_or_blocked_expressions_are_render_errors(expression, tmp_path):
+    with pytest.raises(RenderError):
+        documents.render_text(expression, _context())
+
+
+def test_unreadable_word_file_is_a_render_error(tmp_path):
+    bad = tmp_path / "bad.docx"
+    bad.write_bytes(b"nope")
+    with pytest.raises(RenderError, match="could not be read"):
+        documents.docx_variables(bad)
+    with pytest.raises(RenderError):
+        documents.render_docx(bad, _context(), tmp_path / "o.docx")
+
+
+def test_subject_is_collapsed_to_one_line():
+    ctx = _context(work="line one\r\nBcc: evil@x.com")
+    assert documents.render_subject("S {{ work }}", ctx) == "S line one Bcc: evil@x.com"

@@ -1,6 +1,8 @@
+import io
 from pathlib import Path
 
 import pytest
+from docx import Document
 
 from secretary.services import custom_fields, directory, documents
 from secretary.services import message_types as mts
@@ -40,19 +42,18 @@ def test_create_validation(session):
         mts.create_message_type(session, " ", "noc", "editable", "en")
 
 
-def test_second_language_add_and_remove(session):
+def test_second_language_limits(session):
     mt = mts.create_message_type(session, "NOC", "noc", "fixed", "en")
     mts.add_secondary_language(session, mt, "ar")
     with pytest.raises(ValueError, match="at most two"):
         mts.add_secondary_language(session, mt, "en")
-    mts.remove_secondary_language(session, mt)
-    assert [t.language for t in mt.templates] == ["en"]  # primary is kept
+    assert [t.language for t in mt.templates] == ["en", "ar"]
 
 
 def test_default_cc_validated_and_normalised(session):
     mt = _noc(session)
     mts.update_message_type(session, mt, "NOC", "noc", "fixed", "a@x.com; b@y.com")
-    assert mts.default_cc_list(mt) == ["a@x.com", "b@y.com"]
+    assert mt.default_cc == "a@x.com, b@y.com"
     with pytest.raises(ValueError, match="not a valid email"):
         mts.update_message_type(session, mt, "NOC", "noc", "fixed", "nope")
 
@@ -169,3 +170,59 @@ def test_render_sample_needs_template_and_valid_text(session, tmp_path):
 def test_directory_unchanged_by_message_types(session):
     # sanity: unrelated services still work in the same session
     assert directory.create_client(session, "Acme").name == "Acme"
+
+
+def test_failed_reupload_keeps_the_working_template(session):
+    mt = _noc(session)
+    en = mt.templates[0]
+    good = (SAMPLES / "sample_noc_en.docx").read_bytes()
+    mts.store_template_file(session, en, good)
+
+    broken = Document(io.BytesIO(good))
+    broken.paragraphs[0].text = "{{ oops"  # valid .docx, broken placeholder
+    buffer = io.BytesIO()
+    broken.save(buffer)
+    with pytest.raises(documents.RenderError, match="syntax"):
+        mts.store_template_file(session, en, buffer.getvalue())
+
+    assert mts.template_path(en).read_bytes() == good
+    assert not list(mts.template_path(en).parent.glob("*.new"))
+
+
+def test_oversized_upload_rejected(session):
+    mt = _noc(session)
+    with pytest.raises(ValueError, match="too large"):
+        mts.store_template_file(
+            session, mt.templates[0], b"x" * (mts.MAX_TEMPLATE_BYTES + 1)
+        )
+
+
+def test_message_type_names_ignore_unicode_case(session):
+    mts.create_message_type(session, "École", "noc", "editable", "en")
+    with pytest.raises(ValueError, match="already exists"):
+        mts.create_message_type(session, "école", "noc", "editable", "en")
+
+
+def test_failed_update_does_not_change_the_type(session):
+    mt = _noc(session)
+    with pytest.raises(ValueError, match="not a valid email"):
+        mts.update_message_type(session, mt, "Renamed", "noc", "fixed", "nope")
+    assert mt.name == "NOC"
+
+
+def test_corrupt_template_file_is_a_reported_problem_not_a_crash(session):
+    mt = _noc(session)
+    en = mt.templates[0]
+    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
+    mts.template_path(en).write_bytes(b"truncated")  # e.g. quarantined by antivirus
+    problems = " ".join(mts.check_message_type(session, mt))
+    assert "could not be read" in problems
+
+
+def test_sample_subject_is_one_line(session, tmp_path):
+    mt = _noc(session)
+    en = mt.templates[0]
+    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
+    mts.update_template_texts(session, en, "NOC {{ work_description }}", "Body")
+    result = mts.render_sample(session, mt, en, tmp_path / "out")
+    assert "\n" not in result.subject

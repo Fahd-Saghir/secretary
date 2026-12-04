@@ -41,21 +41,21 @@ def valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match((email or "").strip()))
 
 
-def _same_key(text: str) -> str:
+def same_key(text: str) -> str:
     """Comparison key for duplicate checks: ignores case, Unicode form,
     Arabic diacritics and tatweel."""
     text = unicodedata.normalize("NFKC", text).casefold()
     return "".join(c for c in text if c != "ـ" and unicodedata.category(c) != "Mn")
 
 
-def _find_duplicate(
+def find_duplicate(
     session: Session, column, name: str, *conditions, exclude_id: int | None = None
 ):
     """Return the id of a row whose `column` matches `name` (loosely), if any."""
     stmt = select(column.class_.id, column).where(*conditions)
-    wanted = _same_key(name)
+    wanted = same_key(name)
     for row_id, value in session.execute(stmt):
-        if row_id != exclude_id and _same_key(value) == wanted:
+        if row_id != exclude_id and same_key(value) == wanted:
             return row_id
     return None
 
@@ -88,7 +88,7 @@ def create_client(
     abbreviation = _limited(
         abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if _find_duplicate(session, Client.name, name):
+    if find_duplicate(session, Client.name, name):
         raise ValueError(_clash_message(name))
     client = Client(name=name, abbreviation=abbreviation, notes=notes)
     session.add(client)
@@ -103,7 +103,7 @@ def update_client(
     abbreviation = _limited(
         abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if _find_duplicate(session, Client.name, name, exclude_id=client.id):
+    if find_duplicate(session, Client.name, name, exclude_id=client.id):
         raise ValueError(_clash_message(name))
     client.name = name
     client.abbreviation = abbreviation
@@ -216,7 +216,7 @@ def create_project(
     _require_active(client)
     name = _required(name, "Project name")
     code = _limited(code.strip(), "Project code", CODE_MAX)
-    if _find_duplicate(session, Project.name, name, Project.client_id == client.id):
+    if find_duplicate(session, Project.name, name, Project.client_id == client.id):
         raise ValueError(_project_clash(name))
     project = Project(
         client_id=client.id,
@@ -243,7 +243,7 @@ def update_project(
     code = _limited(code.strip(), "Project code", CODE_MAX)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
-    if _find_duplicate(
+    if find_duplicate(
         session,
         Project.name,
         name,

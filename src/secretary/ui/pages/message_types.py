@@ -220,9 +220,12 @@ with db() as session:
     if len(mt.templates) < 2:
         free = [k for k in mts.LANGUAGES if all(t.language != k for t in mt.templates)]
         if st.button(f"Add second language ({mts.LANGUAGES[free[0]]})"):
-            mts.add_secondary_language(session, mt, free[0])
-            session.commit()
-            st.rerun()
+            try:
+                mts.add_secondary_language(session, mt, free[0])
+                session.commit()
+                st.rerun()
+            except ValueError as e:
+                _fail(session, e)
 
     tabs = st.tabs(
         [
@@ -285,24 +288,30 @@ with db() as session:
                         _fail(session, e)
 
             if st.button("Test render with sample data", key=f"test_{template.id}"):
-                out_dir = Path(tempfile.mkdtemp(prefix="secretary_test_"))
-                try:
-                    result = mts.render_sample(session, mt, template, out_dir)
-                except documents.RenderError as e:
-                    st.error(str(e))
-                else:
+                with tempfile.TemporaryDirectory(prefix="secretary_test_") as tmp:
+                    try:
+                        result = mts.render_sample(session, mt, template, Path(tmp))
+                    except documents.RenderError as e:
+                        st.error(str(e))
+                        result = None
+                    else:  # read the files before the folder is removed
+                        docx_bytes = result.docx_path.read_bytes()
+                        pdf_bytes = (
+                            result.pdf_path.read_bytes() if result.pdf_path else None
+                        )
+                if result:
                     st.markdown(f"**Subject:** {result.subject}")
                     st.text(result.body)
                     st.download_button(
                         "Download Word file",
-                        result.docx_path.read_bytes(),
+                        docx_bytes,
                         file_name="test.docx",
                         key=f"dl_docx_{template.id}",
                     )
-                    if result.pdf_path:
+                    if pdf_bytes:
                         st.download_button(
                             "Download PDF",
-                            result.pdf_path.read_bytes(),
+                            pdf_bytes,
                             file_name="test.pdf",
                             key=f"dl_pdf_{template.id}",
                         )
