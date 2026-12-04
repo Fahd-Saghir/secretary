@@ -35,10 +35,23 @@ with db() as session:
             session.commit()
             st.rerun()
         if cols[4].button("Delete", key=f"del_{d.id}"):
-            custom_fields.delete_definition(session, d)
-            session.commit()
-            flash("success", f"Field '{d.label}' deleted.")
+            st.session_state["confirm_delete"] = d.id
             st.rerun()
+        if st.session_state.get("confirm_delete") == d.id:
+            st.warning(
+                f"Delete '{d.label}'? Its values are removed from every project "
+                "and this cannot be undone."
+            )
+            yes, no = st.columns(2)
+            if yes.button("Yes, delete", key=f"yes_{d.id}"):
+                custom_fields.delete_definition(session, d)
+                session.commit()
+                st.session_state.pop("confirm_delete")
+                flash("success", f"Field '{d.label}' deleted.")
+                st.rerun()
+            if no.button("Cancel", key=f"no_{d.id}"):
+                st.session_state.pop("confirm_delete")
+                st.rerun()
     if not definitions:
         st.info("No custom fields yet.")
 

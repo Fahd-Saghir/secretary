@@ -8,9 +8,9 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
-    "docx2pdf>=0.1.8",
     "docxtpl>=0.20.2",
     "keyring>=25.7.0",
+    "pywin32>=312 ; sys_platform == 'win32'",
     "sqlalchemy>=2.1.9",
     "streamlit>=1.68.0",
 ]
@@ -29,3 +29,8 @@ dev = [
     "ruff>=0.17.6",
 ]
 
+
+[tool.pytest.ini_options]
+# Word's COM shutdown raises a handled 0x800706be that faulthandler prints as
+# a scary (but harmless) "fatal exception" dump during the PDF tests.
+addopts = "-p no:faulthandler"
