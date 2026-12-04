@@ -188,3 +188,10 @@ def test_word_pids_only_reads_winword_lines(monkeypatch):
 
     monkeypatch.setattr(documents.subprocess, "run", lambda *a, **k: Result())
     assert documents._word_pids() == {1234}
+
+
+def test_long_date_arabic_and_english():
+    from secretary.services.documents import long_date
+
+    assert long_date(dt.date(2026, 12, 4)) == "4 December 2026"
+    assert long_date(dt.date(2026, 1, 9), "ar") == "9 يناير 2026"

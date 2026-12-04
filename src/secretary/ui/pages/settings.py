@@ -1,13 +1,13 @@
 import streamlit as st
 
-from secretary.services import smtp
+from secretary.services import backup, smtp
 from secretary.services.settings import (
     SECURITY_MODES,
     SmtpSettings,
     load_smtp,
     save_smtp,
 )
-from secretary.ui.common import db, flash, show_flash
+from secretary.ui.common import db, flash, get_engine, show_flash
 
 st.title("Settings")
 show_flash()
@@ -87,3 +87,42 @@ if st.button("Send test email"):
         st.error(str(e))
     except Exception as e:  # noqa: BLE001 - show any network/auth/TLS error to the user
         st.error(f"Could not send: {e}")
+
+
+# ---- backup ------------------------------------------------------------------
+st.subheader("Backup")
+st.caption(
+    "Copies the database, the archive of sent documents and the uploaded templates "
+    "into a new dated folder. Old backups are never deleted. Use a folder on another "
+    "drive or a USB stick."
+)
+with db() as session:
+    backup_folder = backup.load_folder(session)
+with st.form("backup_form"):
+    folder_text = st.text_input(
+        "Backup folder", value=backup_folder, placeholder="D:\\Secretary backups"
+    )
+    folder_saved = st.form_submit_button("Save folder")
+if folder_saved:
+    try:
+        with db() as session:
+            backup.save_folder(session, folder_text)
+        flash("success", "Backup folder saved.")
+        st.rerun()
+    except ValueError as e:
+        st.error(str(e))
+if backup_folder:
+    if st.button("Back up now"):
+        with st.spinner("Backing up..."):
+            try:
+                made = backup.run_backup(get_engine(), backup_folder)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                st.success(f"Backup saved to {made}")
+    existing = backup.list_backups(backup_folder)
+    if existing:
+        st.write(
+            f"**Last backup:** {backup.backup_time(existing[0]) or existing[0].name}"
+        )
+        st.caption(f"{len(existing)} backups in this folder.")

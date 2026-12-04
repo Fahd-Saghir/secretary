@@ -108,7 +108,15 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     if mt.tracked_as_invoice:
         invoices.terms(mt, params, draft.date)  # an invoice needs a valid amount
     context = documents.build_context(
-        draft.client, draft.project, draft.contacts, draft.date, ref, "", "", params
+        draft.client,
+        draft.project,
+        draft.contacts,
+        draft.date,
+        ref,
+        "",
+        "",
+        params,
+        draft.language,
     )
     # Project fields added after this project was created have no value yet.
     for definition in custom_fields.list_definitions(session, "project"):

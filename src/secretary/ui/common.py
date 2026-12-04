@@ -10,7 +10,8 @@ import streamlit as st
 from sqlalchemy.orm import Session
 
 from secretary.db import init_db, make_engine, session_scope
-from secretary.db.models import CustomFieldDef
+from secretary.db.models import CustomFieldDef, Document
+from secretary.services import archive, sending
 
 
 @st.cache_resource
@@ -57,3 +58,30 @@ def render_custom_field(definition: CustomFieldDef, current: str = "", key: str 
         index = options.index(value) if value in options else 0
         return st.selectbox(label, options, index=index, key=widget_key)
     return st.text_input(label, value=value, key=widget_key)
+
+
+def show_document_details(doc: Document) -> None:
+    """Status, recipients, text and downloads for one sent (or failed) document."""
+    st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
+    if doc.status == "pending":
+        st.warning(
+            "This send was interrupted (the program stopped while sending). "
+            "Check with the recipient before sending again."
+        )
+    if doc.error:
+        st.error(doc.error)
+    st.write(f"**Subject:** {doc.subject}")
+    st.write(f"**To:** {', '.join(doc.to_addresses)}")
+    if doc.cc_addresses:
+        st.write(f"**CC:** {', '.join(doc.cc_addresses)}")
+    st.write(f"**BCC:** {doc.bcc_address or '(none)'}")
+    st.text(doc.body)
+    for label, relative, mime in (
+        ("Download PDF", doc.pdf_file, "application/pdf"),
+        ("Download Word file", doc.docx_file, "application/octet-stream"),
+    ):
+        path = archive.absolute(relative)
+        if relative and path.exists():
+            st.download_button(
+                label, path.read_bytes(), path.name, mime, key=f"{label}_{doc.id}"
+            )

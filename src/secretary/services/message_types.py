@@ -289,6 +289,7 @@ def render_sample(
         "",
         "",
         params,
+        template.language,
     )
     context["subject"] = documents.render_subject(template.subject_template, context)
     context["body"] = documents.render_text(template.body_template, context)

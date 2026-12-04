@@ -33,6 +33,29 @@ def _contact_dict(contact: Contact | None) -> dict:
     return {"name": contact.name, "email": contact.email, "role": contact.role}
 
 
+ARABIC_MONTHS = (
+    "يناير",
+    "فبراير",
+    "مارس",
+    "أبريل",
+    "مايو",
+    "يونيو",
+    "يوليو",
+    "أغسطس",
+    "سبتمبر",
+    "أكتوبر",
+    "نوفمبر",
+    "ديسمبر",
+)
+
+
+def long_date(date: dt.date, language: str = "en") -> str:
+    """4 December 2026, or the same with Arabic month names for Arabic."""
+    if language == "ar":
+        return f"{date.day} {ARABIC_MONTHS[date.month - 1]} {date.year}"
+    return f"{date.day} {date.strftime('%B %Y')}"
+
+
 def build_context(
     client: Client,
     project: Project,
@@ -42,6 +65,7 @@ def build_context(
     subject: str,
     body: str,
     params: dict,
+    language: str = "en",
 ) -> dict:
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
@@ -56,7 +80,7 @@ def build_context(
         "contact": _contact_dict(contacts[0] if contacts else None),
         "contacts": [_contact_dict(c) for c in contacts],
         "date": date.strftime("%d/%m/%Y"),
-        "date_long": f"{date.day} {date.strftime('%B %Y')}",
+        "date_long": long_date(date, language),
         "date_iso": date.isoformat(),
         "ref": ref,
         "subject": subject,

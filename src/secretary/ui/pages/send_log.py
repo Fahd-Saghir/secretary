@@ -1,7 +1,7 @@
 import streamlit as st
 
-from secretary.services import archive, sending
-from secretary.ui.common import db
+from secretary.services import sending
+from secretary.ui.common import db, show_document_details
 
 st.title("Send log")
 st.caption("Every send attempt, newest first (the latest 200).")
@@ -37,26 +37,4 @@ with db() as session:
 
     labels = {d.id: f"{d.ref} - {d.subject or d.message_type.name}" for d in documents}
     chosen = st.selectbox("Details", list(labels), format_func=labels.get)
-    doc = next(d for d in documents if d.id == chosen)
-    st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
-    if doc.status == "pending":
-        st.warning(
-            "This send was interrupted (the program stopped while sending). "
-            "Check with the recipient before sending again."
-        )
-    if doc.error:
-        st.error(doc.error)
-    st.write(f"**To:** {', '.join(doc.to_addresses)}")
-    if doc.cc_addresses:
-        st.write(f"**CC:** {', '.join(doc.cc_addresses)}")
-    st.write(f"**BCC:** {doc.bcc_address or '(none)'}")
-    st.text(doc.body)
-    for label, relative, mime in (
-        ("Download PDF", doc.pdf_file, "application/pdf"),
-        ("Download Word file", doc.docx_file, "application/octet-stream"),
-    ):
-        path = archive.absolute(relative)
-        if path.exists():
-            st.download_button(
-                label, path.read_bytes(), path.name, mime, key=f"{label}_{doc.id}"
-            )
+    show_document_details(next(d for d in documents if d.id == chosen))
