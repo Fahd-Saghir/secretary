@@ -19,7 +19,7 @@ def list_documents(
     status: str = "",
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
-    limit: int | None = 500,
+    limit: int = 500,
 ) -> list[tuple[Document, Invoice | None]]:
     """Newest first. Each row pairs a document with its invoice, if it has one.
     Related names are loaded in the same query."""
@@ -32,6 +32,7 @@ def list_documents(
         )
         .where(Document.client_id == client_id)
         .order_by(Document.doc_date.desc(), Document.id.desc())
+        .limit(limit)
     )
     if project_id:
         stmt = stmt.where(Document.project_id == project_id)
@@ -43,8 +44,6 @@ def list_documents(
         stmt = stmt.where(Document.doc_date >= date_from)
     if date_to:
         stmt = stmt.where(Document.doc_date <= date_to)
-    if limit is not None:
-        stmt = stmt.limit(limit)
     return [(doc, invoice) for doc, invoice in session.execute(stmt).all()]
 
 

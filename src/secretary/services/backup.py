@@ -44,7 +44,7 @@ def save_folder(session: Session, folder: str) -> str:
     return str(path)
 
 
-def validate_folder(folder: str) -> Path:
+def validate_folder(folder: str, create: bool = True) -> Path:
     folder = (folder or "").strip().strip('"')
     if not folder:
         raise ValueError("Choose a backup folder.")
@@ -56,10 +56,11 @@ def validate_folder(folder: str) -> Path:
         raise ValueError(
             "The backup folder cannot be inside the program's data folder."
         )
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        raise ValueError(f"That folder cannot be used: {e}") from None
+    if create:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ValueError(f"That folder cannot be used: {e}") from None
     return path
 
 
@@ -80,22 +81,36 @@ def run_backup(
     """Copy the database (a consistent snapshot, even while the app is running),
     the archive and the templates. Raises ValueError with a readable message on
     failure and leaves nothing half-written behind."""
-    folder = validate_folder(str(folder))
+    folder = validate_folder(str(folder), create=False)
+    if not folder.is_dir():
+        raise ValueError(
+            f"The backup folder {folder} was not found. Is the drive connected?"
+        )
     final = _free_name(folder, now or dt.datetime.now())
     partial = final.with_name(final.name + ".partial")
     try:
         partial.mkdir()
+        for name in _COPIED_FOLDERS:
+            source_dir = data_dir() / name
+            if source_dir.exists():
+                shutil.copytree(source_dir, partial / name)
+        # The database goes last, so every row in it has its files in the copy.
         with (
             closing(sqlite3.connect(engine.url.database)) as source,
             closing(sqlite3.connect(partial / "secretary.db")) as target,
         ):
             source.backup(target)
-        for name in _COPIED_FOLDERS:
-            source_dir = data_dir() / name
-            if source_dir.exists():
-                shutil.copytree(source_dir, partial / name)
         os.replace(partial, final)  # the rename is what makes it a finished backup
-    except (OSError, shutil.Error, sqlite3.Error) as e:
+    except shutil.Error as e:
+        shutil.rmtree(partial, ignore_errors=True)
+        failures = e.args[0] if e.args and isinstance(e.args[0], list) else [e]
+        raise ValueError(
+            f"The backup failed and was removed: {len(failures)} file(s) could "
+            f"not be copied, the first was {failures[0][0]}."
+            if isinstance(failures[0], tuple)
+            else f"The backup failed and was removed: {e}"
+        ) from None
+    except (OSError, sqlite3.Error) as e:
         shutil.rmtree(partial, ignore_errors=True)
         raise ValueError(f"The backup failed and was removed: {e}") from None
     except BaseException:
@@ -134,6 +149,8 @@ def warning(session: Session, now: dt.datetime | None = None) -> str:
     folder = load_folder(session)
     if not folder:
         return "No backup folder is set. Choose one under Settings."
+    if not Path(folder).is_dir():
+        return f"The backup folder {folder} was not found. Is the drive connected?"
     now = now or dt.datetime.now()
     times = [t for t in map(backup_time, list_backups(folder)) if t]
     if not times:

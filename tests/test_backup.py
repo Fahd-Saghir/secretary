@@ -7,6 +7,7 @@ from secretary.services import backup
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
     root = tmp_path / "data"
     (root / "archive" / "Acme").mkdir(parents=True)
     (root / "archive" / "Acme" / "a.pdf").write_bytes(b"pdf")
@@ -54,6 +55,18 @@ def test_folder_must_be_absolute_and_outside_data(session, data, tmp_path):
         backup.save_folder(session, str(data / "archive"))
     saved = backup.save_folder(session, f'"{tmp_path / "ok"}"')
     assert backup.load_folder(session) == saved
+
+
+def test_missing_folder_is_not_created_or_called_unmade(
+    engine, session, data, tmp_path
+):
+    gone = tmp_path / "usb"
+    with pytest.raises(ValueError, match="not found"):
+        backup.run_backup(engine, gone, now=NOW)
+    assert not gone.exists()
+    session.add(backup.Setting(key=backup.FOLDER_KEY, value=str(gone)))
+    session.flush()
+    assert "not found" in backup.warning(session, NOW)
 
 
 def test_partial_folders_are_not_backups(tmp_path):
