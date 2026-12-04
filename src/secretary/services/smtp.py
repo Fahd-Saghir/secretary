@@ -38,6 +38,11 @@ class SmtpSendError(RuntimeError):
         )
 
 
+class SmtpUncertainError(RuntimeError):
+    """The connection failed after the message was handed over, so it may or may
+    not have been delivered. Do not simply resend."""
+
+
 def get_password(login: str) -> str | None:
     if not login:
         return None
@@ -117,9 +122,16 @@ def send_message(settings: SmtpSettings, msg: EmailMessage) -> None:
         if settings.security == "starttls":
             server.starttls(context=context)
         server.login(settings.login, password)
-        refused = server.send_message(
-            msg, from_addr=settings.sender_address, to_addrs=recipients
-        )
+        try:
+            refused = server.send_message(
+                msg, from_addr=settings.sender_address, to_addrs=recipients
+            )
+        except (smtplib.SMTPServerDisconnected, TimeoutError, ConnectionError) as e:
+            raise SmtpUncertainError(
+                f"The connection was lost while sending ({type(e).__name__}). "
+                "The message may have been delivered; check the BCC copy before "
+                "sending it again."
+            ) from e
     if refused:
         raise SmtpSendError(sorted(refused))
 

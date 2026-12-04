@@ -163,10 +163,14 @@ def _word_pids() -> set[int]:
         capture_output=True,
         text=True,
         check=False,
+        timeout=10,
     ).stdout
-    return {
-        int(line.split(",")[1].strip('"')) for line in out.splitlines() if "," in line
-    }
+    pids = set()
+    for line in out.splitlines():
+        parts = line.split(",")
+        if len(parts) > 1 and parts[0].strip('"').upper() == "WINWORD.EXE":
+            pids.add(int(parts[1].strip('"')))
+    return pids
 
 
 def _convert(docx_path: Path, pdf_path: Path, word_pids: list, errors: list) -> None:

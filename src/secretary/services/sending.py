@@ -15,6 +15,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -146,7 +147,33 @@ def fingerprint(draft: Draft) -> str:
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
-def send(session: Session, draft: Draft) -> Document:
+class DuplicateSendError(ValueError):
+    """An identical message was sent (or is being sent) a moment ago."""
+
+
+DUPLICATE_WINDOW = dt.timedelta(minutes=5)
+
+
+def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
+    recent = session.scalars(
+        select(Document).where(
+            Document.client_id == draft.client.id,
+            Document.project_id == draft.project.id,
+            Document.message_type_id == draft.message_type.id,
+            Document.status != "failed",
+            Document.created_at > _now() - DUPLICATE_WINDOW,
+        )
+    )
+    to = sorted(c.email for c in draft.contacts)
+    for doc in recent:
+        if sorted(doc.to_addresses) == to and doc.params == rendered.params:
+            raise DuplicateSendError(
+                f"An identical message was already sent a moment ago "
+                f"(reference {doc.ref}, {doc.status}). Check the Send log."
+            )
+
+
+def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Document:
     """Send the message. Raises ValueError (or MissingPasswordError) if it cannot
     even be attempted; nothing is recorded then. Once a ref is reserved, every
     outcome, including failure, is recorded on the returned Document."""
@@ -158,9 +185,17 @@ def send(session: Session, draft: Draft) -> Document:
         raise documents.RenderError(
             "Microsoft Word is required to create PDFs but was not found."
         )
-    render(session, draft, refs.suggest_ref(session, draft.message_type))  # dry run
+    # Dry run, including the Word fill: problems found now cost no ref number.
+    trial = render(session, draft, refs.suggest_ref(session, draft.message_type))
+    with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
+        documents.render_docx(
+            mts.template_path(trial.template), trial.context, Path(tmp) / "dry.docx"
+        )
+    if not allow_duplicate:
+        _check_not_duplicate(session, draft, trial)
 
     ref = refs.reserve_ref(session, draft.message_type)
+    rendered = render(session, draft, ref)  # same inputs, so this cannot differ
     docx_file, pdf_file = archive.relative_paths(
         draft.client.name, draft.project.name, draft.date, ref
     )
@@ -171,6 +206,9 @@ def send(session: Session, draft: Draft) -> Document:
         project_id=draft.project.id,
         language=draft.language,
         doc_date=draft.date,
+        params=rendered.params,
+        subject=rendered.subject,
+        body=rendered.body,
         to_addresses=[c.email for c in draft.contacts],
         cc_addresses=list(draft.cc),
         bcc_address=settings.bcc_address,
@@ -178,26 +216,20 @@ def send(session: Session, draft: Draft) -> Document:
         pdf_file=pdf_file,
     )
     session.add(doc)
-    session.commit()  # the ref is now on record, whatever happens next
+    # Ref and full content are on record before any slow step, so a crash from
+    # here on leaves a complete "interrupted" row rather than an empty one.
+    session.commit()
 
-    _deliver(session, doc, draft, settings)
+    _deliver(session, doc, rendered, settings)
     return doc
 
 
 def _deliver(
-    session: Session, doc: Document, draft: Draft, settings: SmtpSettings
+    session: Session, doc: Document, rendered: Rendered, settings: SmtpSettings
 ) -> None:
     try:
-        rendered = render(session, draft, doc.ref)
-        doc.subject, doc.body, doc.params = (
-            rendered.subject,
-            rendered.body,
-            rendered.params,
-        )
-        docx_path, pdf_path = (
-            archive.absolute(doc.docx_file),
-            archive.absolute(doc.pdf_file),
-        )
+        docx_path = archive.absolute(doc.docx_file)
+        pdf_path = archive.absolute(doc.pdf_file)
         if docx_path.exists() or pdf_path.exists():
             raise documents.RenderError(
                 f"Archive files for {doc.ref} already exist; nothing was overwritten."
@@ -226,10 +258,12 @@ def _deliver(
         doc.status, doc.sent_at = "sent", _now()
     except smtp.SmtpSendError as e:  # delivered to some recipients only
         doc.status, doc.error, doc.sent_at = "partial", str(e), _now()
+    except smtp.SmtpUncertainError as e:  # may or may not have been delivered
+        doc.status, doc.error = "uncertain", str(e)
     except (ValueError, smtp.MissingPasswordError) as e:
         doc.status, doc.error = "failed", str(e)
     except Exception as e:  # noqa: BLE001 - the outcome must always be recorded
-        session.rollback()  # the document row itself was committed earlier
+        session.rollback()  # the row and its content were committed earlier
         doc.status, doc.error = "failed", f"Sending failed ({type(e).__name__}): {e}"
     session.commit()
 

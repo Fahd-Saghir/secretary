@@ -1,4 +1,5 @@
 import datetime as dt
+import smtplib
 from pathlib import Path
 
 import pytest
@@ -103,7 +104,7 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
 def test_refs_increase_per_send_and_are_unique(session, setup):
     _, draft = setup
     first = sending.send(session, draft)
-    second = sending.send(session, draft)
+    second = sending.send(session, draft, allow_duplicate=True)
     assert (first.ref, second.ref) == ("01-0001", "01-0002")
     assert refs.suggest_ref(session, draft.message_type) == "01-0003"
 
@@ -295,3 +296,85 @@ def test_safe_name(raw, expected):
 def test_relative_paths_use_year_and_sanitised_names():
     docx, pdf = archive.relative_paths("A/B", "P:1", dt.date(2027, 1, 2), "R/9")
     assert docx == "A_B/P_1/2027/R_9.docx" and pdf == "A_B/P_1/2027/R_9.pdf"
+
+
+def test_identical_message_within_minutes_is_refused_unless_confirmed(session, setup):
+    _, draft = setup
+    first = sending.send(session, draft)
+    with pytest.raises(sending.DuplicateSendError, match=first.ref):
+        sending.send(session, draft)
+    draft.params = {"work_description": "Something different"}
+    assert sending.send(session, draft).status == "sent"  # not identical
+    draft.params = {"work_description": "Cabling\nTesting"}
+    assert sending.send(session, draft, allow_duplicate=True).status == "sent"
+
+
+def test_a_message_that_is_still_pending_blocks_a_second_send(session, setup):
+    _, draft = setup
+    sending.send(session, draft)
+    doc = session.scalars(select(Document)).one()
+    doc.status = "pending"  # as if another tab were still sending it
+    session.commit()
+    with pytest.raises(sending.DuplicateSendError):
+        sending.send(session, draft)
+
+
+def test_failed_attempts_do_not_block_a_retry(session, setup, monkeypatch):
+    _, draft = setup
+    monkeypatch.setattr(smtp, "get_password", lambda login: "wrong")
+    assert sending.send(session, draft).status == "failed"
+    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
+    assert sending.send(session, draft).status == "sent"
+
+
+def test_crash_mid_send_leaves_a_complete_pending_row(session, setup, monkeypatch):
+    _, draft = setup
+
+    def killed(*_args, **_kwargs):
+        raise KeyboardInterrupt  # the program is stopped during the PDF step
+
+    monkeypatch.setattr(documents, "convert_to_pdf", killed)
+    with pytest.raises(KeyboardInterrupt):
+        sending.send(session, draft)
+    session.rollback()
+    doc = session.scalars(select(Document)).one()
+    assert doc.status == "pending"
+    assert doc.subject == "NOC - Marina Tower" and doc.body.startswith("Dear Sam")
+    assert doc.params["work_description"] == "Cabling\nTesting"
+
+
+def test_unexpected_error_keeps_the_content(session, setup, monkeypatch):
+    _, draft = setup
+
+    def boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(documents, "convert_to_pdf", boom)
+    doc = sending.send(session, draft)
+    assert doc.status == "failed" and "disk full" in doc.error
+    assert doc.subject and doc.body
+
+
+def test_lost_connection_after_handover_is_uncertain_not_failed(
+    session, setup, monkeypatch
+):
+    _, draft = setup
+
+    def dropped(self, *_args, **_kwargs):
+        raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+    monkeypatch.setattr(smtplib.SMTP, "send_message", dropped)
+    doc = sending.send(session, draft)
+    assert doc.status == "uncertain" and "may have been delivered" in doc.error
+
+
+def test_word_fill_errors_are_found_before_a_ref_is_used(session, setup, monkeypatch):
+    _, draft = setup
+
+    def broken(*_args, **_kwargs):
+        raise documents.RenderError("The Word file could not be filled in: boom")
+
+    monkeypatch.setattr(documents, "render_docx", broken)
+    with pytest.raises(documents.RenderError, match="boom"):
+        sending.send(session, draft)
+    assert refs.suggest_ref(session, draft.message_type) == "01-0001"

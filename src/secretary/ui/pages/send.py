@@ -11,7 +11,6 @@ from secretary.ui.common import db, flash, render_custom_field, show_flash
 st.title("Send")
 show_flash()
 st.session_state.setdefault("nonce", 0)  # changing it clears the typed fields
-st.session_state.setdefault("sent_fingerprints", set())
 nonce = st.session_state["nonce"]
 
 
@@ -59,24 +58,24 @@ with db() as session:
     chosen = [c for c in contacts if c.id in contact_ids]
 
     # ---- what ----------------------------------------------------------------
-    ready = {}
-    for mt in mts.list_message_types(session):
-        languages = mts.ready_languages(session, mt)
-        if languages:
-            ready[mt.id] = (mt, languages)
-    if not ready:
-        st.info(
-            "No message type is ready to send yet. Set one up under **Message types**."
-        )
+    types = {t.id: t for t in mts.list_message_types(session)}
+    if not types:
+        st.info("Set up a message type first under **Message types**.")
         st.stop()
     type_id = st.selectbox(
         "Message type",
-        list(ready),
-        format_func=lambda i: ready[i][0].name,
+        list(types),
+        format_func=lambda i: types[i].name,
         key="send_type",
     )
-    mt, languages = ready[type_id]
-
+    mt = types[type_id]
+    languages = mts.ready_languages(session, mt)
+    if not languages:
+        st.warning(
+            "This message type is not ready to send yet:\n\n"
+            + "\n".join(f"- {p}" for p in mts.check_message_type(session, mt))
+        )
+        st.stop()
     col3, col4 = st.columns(2)
     language = languages[0]
     if len(languages) > 1:
@@ -167,16 +166,18 @@ with db() as session:
         else:
             st.error(f"The PDF could not be created: {preview[2]}")
 
-    duplicate = fingerprint in st.session_state["sent_fingerprints"]
-    allow_again = True
-    if duplicate:
-        st.warning("You already sent this exact message.")
-        allow_again = st.checkbox("Send it again")
+    allow_again = False
+    if st.session_state.get("confirm_duplicate"):
+        allow_again = st.checkbox("Send it again anyway")
 
-    if st.button("Send", type="primary", disabled=not allow_again):
+    if st.button("Send", type="primary"):
         with st.spinner("Sending..."):
             try:
-                doc = sending.send(session, draft)
+                doc = sending.send(session, draft, allow_duplicate=allow_again)
+            except sending.DuplicateSendError as e:
+                st.session_state["confirm_duplicate"] = True
+                flash("error", str(e))
+                st.rerun()
             except (ValueError, smtp.MissingPasswordError) as e:
                 st.error(str(e))
                 st.stop()
@@ -188,13 +189,14 @@ with db() as session:
                 f"Reference {doc.ref}: {doc.error}. It WAS delivered to the other "
                 "recipients, so do not send it again to everyone.",
             )
+        elif doc.status == "uncertain":
+            flash("error", f"Reference {doc.ref}: {doc.error}")
         else:
             flash(
                 "error",
                 f"Not sent: {doc.error} Reference {doc.ref} was used and is "
                 "marked as failed in the Send log.",
             )
-        if doc.status in ("sent", "partial"):
-            st.session_state["sent_fingerprints"].add(fingerprint)
+        st.session_state["confirm_duplicate"] = False
         st.session_state["nonce"] += 1
         st.rerun()

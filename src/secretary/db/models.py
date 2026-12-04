@@ -144,6 +144,7 @@ class Document(Base):
     __table_args__ = (
         Index("ix_document_client", "client_id", "created_at"),
         Index("ix_document_project", "project_id", "created_at"),
+        Index("ix_document_created", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)

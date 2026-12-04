@@ -51,6 +51,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_document_client", "document", ["client_id", "created_at"])
     op.create_index("ix_document_project", "document", ["project_id", "created_at"])
+    op.create_index("ix_document_created", "document", ["created_at"])
 
 
 def downgrade() -> None:

@@ -6,6 +6,7 @@ from secretary.ui.common import db
 STATUS_LABELS = {
     "sent": "Sent",
     "partial": "Partly sent",
+    "uncertain": "Unknown (check BCC)",
     "failed": "Failed",
     "pending": "Interrupted",
 }

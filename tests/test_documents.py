@@ -176,3 +176,15 @@ def test_stale_pdf_is_removed_before_conversion(tmp_path, monkeypatch):
     old.write_bytes(b"old")
     with pytest.raises(RenderError, match="did not produce"):
         documents.convert_to_pdf(tmp_path / "a.docx", old)
+
+
+def test_word_pids_only_reads_winword_lines(monkeypatch):
+    class Result:
+        stdout = (
+            "INFO: No tasks are running, with these criteria.\n"
+            '"WINWORD.EXE","1234","Console","1","50,000 K"\n'
+            '"OTHER.EXE","99","Console","1","1 K"\n'
+        )
+
+    monkeypatch.setattr(documents.subprocess, "run", lambda *a, **k: Result())
+    assert documents._word_pids() == {1234}
