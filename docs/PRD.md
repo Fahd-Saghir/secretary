@@ -86,7 +86,7 @@ Defined through an admin screen (no code edits). Each message type has:
 - The format is a per-message-type template string built from tokens: client abbreviation, date parts, sequence number, others to be defined.
 - Client gets an **abbreviation** field to support this.
 - Sequence is stored per message type; the scope (continuous, yearly reset, per client) is configurable. Uniqueness is enforced by the database.
-- v1 ships with the mechanism but **no preset formats** until the real structure is confirmed.
+- v1 ships with the mechanism but **no preset formats** until the real structure is confirmed. (Built in M4: tokens `{client}` `{type}` `{yyyy}` `{yy}` `{mm}` `{dd}` `{seq:N}`; scopes continuous, yearly, per client; a type with no format falls back to `<type>-<seq>`.)
 
 ### 7.7 Timeline (P0)
 - A **per-client timeline** and a **per-project timeline**: chronological list of all documents sent.

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from secretary.services import directory, refs, sending, smtp
+from secretary.services import directory, sending, smtp
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, render_custom_field, show_flash
 
@@ -113,7 +113,11 @@ with db() as session:
         cc=cc,
         params=params,
     )
-    suggested_ref = refs.suggest_ref(session, mt)
+    try:
+        suggested_ref = sending.suggested_ref(session, draft)
+    except ValueError as e:
+        st.warning(str(e))  # e.g. the client has no abbreviation
+        st.stop()
 
     # ---- the email text ------------------------------------------------------
     st.subheader("Email")

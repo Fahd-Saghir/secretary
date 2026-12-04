@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from secretary.db.models import (
@@ -31,7 +32,14 @@ from secretary.db.models import (
     Project,
     _now,
 )
-from secretary.services import archive, custom_fields, documents, refs, smtp
+from secretary.services import (
+    archive,
+    custom_fields,
+    documents,
+    invoices,
+    refs,
+    smtp,
+)
 from secretary.services import message_types as mts
 from secretary.services.directory import valid_email
 from secretary.services.settings import SmtpSettings, load_smtp
@@ -97,6 +105,8 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     template = _validate(session, draft)
     mt = draft.message_type
     params = custom_fields.normalize_values(mts.list_fields(session, mt), draft.params)
+    if mt.tracked_as_invoice:
+        invoices.terms(mt, params, draft.date)  # an invoice needs a valid amount
     context = documents.build_context(
         draft.client, draft.project, draft.contacts, draft.date, ref, "", "", params
     )
@@ -120,11 +130,17 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     return Rendered(template, params, context, subject, body)
 
 
+def suggested_ref(session: Session, draft: Draft) -> str:
+    """The ref the draft would get now (nothing is reserved). Raises ValueError
+    if the message type's reference format cannot be filled in for this client."""
+    return refs.suggest_ref(session, draft.message_type, draft.client, draft.date)
+
+
 def preview(
     session: Session, draft: Draft, out_dir: Path
 ) -> tuple[Rendered, documents.RenderedFiles]:
     """Render with the suggested ref, without reserving it or sending anything."""
-    rendered = render(session, draft, refs.suggest_ref(session, draft.message_type))
+    rendered = render(session, draft, suggested_ref(session, draft))
     files = documents.render_files(
         mts.template_path(rendered.template), rendered.context, out_dir, "preview"
     )
@@ -145,6 +161,15 @@ def fingerprint(draft: Draft) -> str:
         draft.body,
     ]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+STATUS_LABELS = {
+    "sent": "Sent",
+    "partial": "Partly sent",
+    "uncertain": "Unknown (check BCC)",
+    "failed": "Failed",
+    "pending": "Interrupted",
+}
 
 
 class DuplicateSendError(ValueError):
@@ -186,7 +211,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
             "Microsoft Word is required to create PDFs but was not found."
         )
     # Dry run, including the Word fill: problems found now cost no ref number.
-    trial = render(session, draft, refs.suggest_ref(session, draft.message_type))
+    trial = render(session, draft, suggested_ref(session, draft))
     with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
         documents.render_docx(
             mts.template_path(trial.template), trial.context, Path(tmp) / "dry.docx"
@@ -194,8 +219,12 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     if not allow_duplicate:
         _check_not_duplicate(session, draft, trial)
 
-    ref = refs.reserve_ref(session, draft.message_type)
-    rendered = render(session, draft, ref)  # same inputs, so this cannot differ
+    try:
+        ref = refs.reserve_ref(session, draft.message_type, draft.client, draft.date)
+        rendered = render(session, draft, ref)  # same inputs, so this cannot differ
+    except BaseException:
+        session.rollback()  # never leave a reserved number half-applied
+        raise
     docx_file, pdf_file = archive.relative_paths(
         draft.client.name, draft.project.name, draft.date, ref
     )
@@ -218,7 +247,14 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     session.add(doc)
     # Ref and full content are on record before any slow step, so a crash from
     # here on leaves a complete "interrupted" row rather than an empty one.
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:  # another message type already produced this ref
+        session.rollback()
+        raise ValueError(
+            f"The reference {ref} already exists. Change the reference format "
+            "of this message type so it cannot repeat."
+        ) from None
 
     _deliver(session, doc, rendered, settings)
     return doc
@@ -265,6 +301,8 @@ def _deliver(
     except Exception as e:  # noqa: BLE001 - the outcome must always be recorded
         session.rollback()  # the row and its content were committed earlier
         doc.status, doc.error = "failed", f"Sending failed ({type(e).__name__}): {e}"
+    if doc.status != "failed":  # it left the building, so it is a real invoice
+        invoices.create_for_document(session, doc)
     session.commit()
 
 

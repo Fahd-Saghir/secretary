@@ -22,7 +22,7 @@ from secretary.db.models import (
     Project,
 )
 from secretary.db.session import data_dir
-from secretary.services import custom_fields, documents
+from secretary.services import custom_fields, documents, refs
 from secretary.services.directory import find_duplicate, valid_email
 
 CATEGORIES = {
@@ -197,6 +197,15 @@ def store_template_file(
     finally:
         staged.unlink(missing_ok=True)
     return variables
+
+
+def set_ref_format(
+    session: Session, mt: MessageType, ref_format: str, scope: str
+) -> None:
+    ref_format = refs.validate_format(ref_format, scope)
+    mt.ref_format = ref_format
+    mt.ref_scope = scope
+    session.flush()
 
 
 # ---- fields and invoice tracking -------------------------------------------

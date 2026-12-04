@@ -10,7 +10,8 @@ Early development.
 - M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
 - M2 message types and documents: message types with custom fields, English/Arabic Word templates, email text, test render to Word and PDF: done
 - M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
-- Next: reference number format and invoice tracking (M4)
+- M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
+- Next: timelines, backup and polish (M5)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
@@ -28,7 +29,9 @@ Or double-click `launch.bat`. The app opens in your browser.
 ## Sending
 Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
 
-Reference numbers are a placeholder (`<message type id>-<sequence>`) until the real format is known.
+Reference numbers: under **Message types**, each type has a format made of fixed text and tokens (`{client}`, `{type}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}`, `{seq:4}`) and a choice of one continuous sequence, a yearly restart, or one sequence per client. Until a format is set, `<type number>-<sequence>` (for example `01-0004`) is used. The `{client}` token uses the client's abbreviation, which must be filled in.
+
+**Invoices** lists every sent invoice-type message with outstanding and overdue totals. Mark one as paid when the money arrives.
 
 ## First-time setup
 1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save.

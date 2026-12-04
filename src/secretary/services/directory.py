@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from secretary.db.models import Client, Contact, Project
 from secretary.services import custom_fields
+from secretary.services.refs import ABBREVIATION_RE
 
 # No commas, semicolons, brackets or quotes: they would split an address list.
 _PART = r"[^@\s,;<>()\[\]\"]+"
@@ -39,6 +40,13 @@ def _limited(value: str, label: str, max_len: int) -> str:
     # SQLite does not enforce column lengths, so enforce them here.
     if len(value) > max_len:
         raise ValueError(f"{label} must be at most {max_len} characters.")
+    return value
+
+
+def _abbreviation(value: str) -> str:
+    value = _limited(value.strip().upper(), "Abbreviation", ABBREVIATION_MAX)
+    if value and not ABBREVIATION_RE.match(value):
+        raise ValueError("The abbreviation may use only letters, digits, - and _.")
     return value
 
 
@@ -86,13 +94,24 @@ def _clash_message(name: str) -> str:
     return f"A client named '{name}' already exists (it may be archived)."
 
 
+def _check_abbreviation_free(
+    session: Session, abbreviation: str, exclude_id: int | None = None
+) -> None:
+    if abbreviation and find_duplicate(
+        session, Client.abbreviation, abbreviation, exclude_id=exclude_id
+    ):
+        raise ValueError(
+            f"Another client already uses the abbreviation {abbreviation} "
+            "(it may be archived)."
+        )
+
+
 def create_client(
     session: Session, name: str, abbreviation: str = "", notes: str = ""
 ) -> Client:
     name = _required(name, "Client name")
-    abbreviation = _limited(
-        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
-    )
+    abbreviation = _abbreviation(abbreviation)
+    _check_abbreviation_free(session, abbreviation)
     if find_duplicate(session, Client.name, name):
         raise ValueError(_clash_message(name))
     client = Client(name=name, abbreviation=abbreviation, notes=notes)
@@ -105,9 +124,11 @@ def update_client(
     session: Session, client: Client, name: str, abbreviation: str, notes: str
 ) -> Client:
     name = _required(name, "Client name")
-    abbreviation = _limited(
-        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
-    )
+    if abbreviation.strip().upper() != client.abbreviation:  # leave old values be
+        abbreviation = _abbreviation(abbreviation)
+        _check_abbreviation_free(session, abbreviation, exclude_id=client.id)
+    else:
+        abbreviation = client.abbreviation
     if find_duplicate(session, Client.name, name, exclude_id=client.id):
         raise ValueError(_clash_message(name))
     client.name = name

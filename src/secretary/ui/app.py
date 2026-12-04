@@ -5,6 +5,7 @@ st.set_page_config(page_title="Secretary", page_icon="✉️", layout="wide")
 pages = [
     st.Page("pages/send.py", title="Send", icon="✉️", default=True),
     st.Page("pages/send_log.py", title="Send log", icon="📜"),
+    st.Page("pages/invoices.py", title="Invoices", icon="💰"),
     st.Page("pages/clients.py", title="Clients and contacts", icon="🏢"),
     st.Page("pages/projects.py", title="Projects", icon="📁"),
     st.Page("pages/project_fields.py", title="Project fields", icon="🧩"),
