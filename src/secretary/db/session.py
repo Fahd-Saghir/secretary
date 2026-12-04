@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -40,8 +43,25 @@ def alembic_config(connection) -> Config:
     return cfg
 
 
+def _backup_before_upgrade(engine: Engine) -> None:
+    """SQLite cannot roll back a half-finished schema change, so keep a copy of
+    an existing database before migrating it."""
+    path = engine.url.database
+    if not path or not Path(path).exists():
+        return
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    head = ScriptDirectory.from_config(alembic_config(None)).get_current_head()
+    backup = Path(f"{path}.before-{head}.bak")
+    # Never overwrite an earlier backup: after a failed attempt the database
+    # may already be damaged, and the first copy is the good one.
+    if current is not None and current != head and not backup.exists():
+        shutil.copy2(path, backup)
+
+
 def init_db(engine: Engine) -> None:
     """Bring the database schema up to date."""
+    _backup_before_upgrade(engine)
     with engine.begin() as connection:
         command.upgrade(alembic_config(connection), "head")
 

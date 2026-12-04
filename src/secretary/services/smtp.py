@@ -28,7 +28,14 @@ def credential_hint(login: str) -> str:
 
 
 class SmtpSendError(RuntimeError):
-    """The server accepted the message but refused some recipients."""
+    """The message was delivered to some recipients but refused for others.
+    `refused` lists the failed addresses; do not simply resend to everyone."""
+
+    def __init__(self, refused: list[str]):
+        self.refused = refused
+        super().__init__(
+            "Sent, but the server refused these recipients: " + ", ".join(refused)
+        )
 
 
 def get_password(login: str) -> str | None:
@@ -109,9 +116,7 @@ def send_message(settings: SmtpSettings, msg: EmailMessage) -> None:
             msg, from_addr=settings.sender_address, to_addrs=recipients
         )
     if refused:
-        raise SmtpSendError(
-            "The server refused these recipients: " + ", ".join(sorted(refused))
-        )
+        raise SmtpSendError(sorted(refused))
 
 
 def send_test_email(settings: SmtpSettings, to: str) -> None:

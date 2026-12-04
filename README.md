@@ -8,7 +8,10 @@ Full requirements: [docs/PRD.md](docs/PRD.md).
 Early development.
 - M0 project setup: done
 - M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
-- Next: message types and document generation (M2)
+- M2 message types and documents: message types with custom fields, English/Arabic Word templates, email text, test render to Word and PDF: done
+- Next: the send flow (M3)
+
+Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
 ## Requirements
 - Windows with Microsoft Word installed (used for PDF conversion)

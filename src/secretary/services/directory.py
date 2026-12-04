@@ -15,8 +15,13 @@ from sqlalchemy.orm import Session
 from secretary.db.models import Client, Contact, Project
 from secretary.services import custom_fields
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# No commas, semicolons, brackets or quotes: they would split an address list.
+_PART = r"[^@\s,;<>()\[\]\"]+"
+_EMAIL_RE = re.compile(rf"^{_PART}@{_PART}\.{_PART}$")
 PROJECT_STATUSES = ("active", "closed")
+
+# Arabic tatweel and vowel marks: they do not change which word it is.
+_IGNORED_MARKS = frozenset(["ـ", "ٰ", *map(chr, range(0x064B, 0x0660))])
 
 NAME_MAX = 200
 CODE_MAX = 50
@@ -25,7 +30,7 @@ ABBREVIATION_MAX = 20
 
 def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
     value = (value or "").strip()
-    if not value:
+    if not same_key(value):  # empty, or only invisible marks
         raise ValueError(f"{label} is required.")
     return _limited(value, label, max_len)
 
@@ -41,21 +46,21 @@ def valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match((email or "").strip()))
 
 
-def _same_key(text: str) -> str:
+def same_key(text: str) -> str:
     """Comparison key for duplicate checks: ignores case, Unicode form,
     Arabic diacritics and tatweel."""
     text = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(c for c in text if c != "ـ" and unicodedata.category(c) != "Mn")
+    return "".join(c for c in text if c not in _IGNORED_MARKS)
 
 
-def _find_duplicate(
+def find_duplicate(
     session: Session, column, name: str, *conditions, exclude_id: int | None = None
 ):
     """Return the id of a row whose `column` matches `name` (loosely), if any."""
     stmt = select(column.class_.id, column).where(*conditions)
-    wanted = _same_key(name)
+    wanted = same_key(name)
     for row_id, value in session.execute(stmt):
-        if row_id != exclude_id and _same_key(value) == wanted:
+        if row_id != exclude_id and same_key(value) == wanted:
             return row_id
     return None
 
@@ -88,7 +93,7 @@ def create_client(
     abbreviation = _limited(
         abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if _find_duplicate(session, Client.name, name):
+    if find_duplicate(session, Client.name, name):
         raise ValueError(_clash_message(name))
     client = Client(name=name, abbreviation=abbreviation, notes=notes)
     session.add(client)
@@ -103,7 +108,7 @@ def update_client(
     abbreviation = _limited(
         abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
     )
-    if _find_duplicate(session, Client.name, name, exclude_id=client.id):
+    if find_duplicate(session, Client.name, name, exclude_id=client.id):
         raise ValueError(_clash_message(name))
     client.name = name
     client.abbreviation = abbreviation
@@ -216,7 +221,7 @@ def create_project(
     _require_active(client)
     name = _required(name, "Project name")
     code = _limited(code.strip(), "Project code", CODE_MAX)
-    if _find_duplicate(session, Project.name, name, Project.client_id == client.id):
+    if find_duplicate(session, Project.name, name, Project.client_id == client.id):
         raise ValueError(_project_clash(name))
     project = Project(
         client_id=client.id,
@@ -243,7 +248,7 @@ def update_project(
     code = _limited(code.strip(), "Project code", CODE_MAX)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
-    if _find_duplicate(
+    if find_duplicate(
         session,
         Project.name,
         name,

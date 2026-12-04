@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 import secretary.ui
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
-NAMES = ["home", "clients", "projects", "project_fields", "settings"]
+NAMES = ["home", "clients", "projects", "project_fields", "message_types", "settings"]
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +24,18 @@ def fresh_data(tmp_path, monkeypatch):
 def test_page_renders(name):
     at = AppTest.from_file(str(PAGES / f"{name}.py"), default_timeout=30).run()
     assert not at.exception
+
+
+def test_add_message_type_flow():
+    at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
+    at.text_input[0].input("NOC")
+    at.button[0].click().run()
+    assert not at.exception
+    assert not at.error
+    at = at.run()
+    assert not at.exception
+    # the new type is selectable and reported as not ready (no template yet)
+    assert any("Not ready to send" in w.value for w in at.warning)
 
 
 def test_add_client_flow():
