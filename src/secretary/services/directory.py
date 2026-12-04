@@ -107,21 +107,32 @@ def _check_abbreviation_free(
 
 
 def create_client(
-    session: Session, name: str, abbreviation: str = "", notes: str = ""
+    session: Session,
+    name: str,
+    abbreviation: str = "",
+    notes: str = "",
+    address: str = "",
 ) -> Client:
     name = _required(name, "Client name")
     abbreviation = _abbreviation(abbreviation)
     _check_abbreviation_free(session, abbreviation)
     if find_duplicate(session, Client.name, name):
         raise ValueError(_clash_message(name))
-    client = Client(name=name, abbreviation=abbreviation, notes=notes)
+    client = Client(
+        name=name, abbreviation=abbreviation, notes=notes, address=address.strip()
+    )
     session.add(client)
     _flush(session, _clash_message(name))
     return client
 
 
 def update_client(
-    session: Session, client: Client, name: str, abbreviation: str, notes: str
+    session: Session,
+    client: Client,
+    name: str,
+    abbreviation: str,
+    notes: str,
+    address: str = "",
 ) -> Client:
     name = _required(name, "Client name")
     if abbreviation.strip().upper() != client.abbreviation:  # leave old values be
@@ -134,6 +145,7 @@ def update_client(
     client.name = name
     client.abbreviation = abbreviation
     client.notes = notes
+    client.address = address.strip()
     _flush(session, _clash_message(name))
     return client
 

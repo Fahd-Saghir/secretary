@@ -65,14 +65,13 @@ Every email is BCC'd to the primary user's address (configurable).
 
 ### 7.4 Message types (P0, admin)
 Defined through an admin screen (no code edits). Each message type has:
-- Name and category (Invoice / NOC / Payment request / Other).
-- Template .docx per language (1 required, 1 optional).
+- Name.
+- **One shared Word letter template per language** (letterhead, stamp, layout), uploaded once in Settings; every message type uses it.
 - Email subject and email body templates per language.
-- **Body mode**: fixed text, editable default text, or free text each time.
-- **Standard parameters** (always present on every message type, not configurable): client, project, contact(s), date, ref number, subject. These feed the document header and recipient block.
-- **Custom parameters**: added, edited, reordered and removed in-app by the admin, per message type. Each has a key (the placeholder name, e.g. `{{amount}}`), label, type (text, long text, number, date, dropdown), required flag and default. Custom parameters can be used anywhere in the .docx template and in the email subject/body. Example: for an invoice, the amount is a custom number parameter that appears inside the body text.
+- Subject and text are **fixed per message type** (per language); the text can be edited for a single letter on the Send screen.
+- **Standard parameters** (always present, not configurable): client (name, address), project, contact(s) (name, role), date, ref number, subject, body. The recipient block is filled automatically from client, project and contact. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
 - **Ref number format**: configurable, **left empty for now** (see 9).
-- Flag: "tracked as invoice". When on, the admin maps one custom number parameter as the invoice **amount** and one custom date parameter as the **due date** (optional); invoice records read their values from those.
+- Flag: "tracked as invoice". Invoice types take an amount and optional due date at send time (available as `{{ amount }}` and `{{ due_date }}` in their subject and text); invoice records read their values from those.
 - Default CC and extra static attachments (optional).
 - No message types are shipped preconfigured: the admin creates all of them in-app.
 
@@ -95,7 +94,6 @@ Defined through an admin screen (no code edits). Each message type has:
 - Clicking an item opens the archived PDF and shows its send details.
 
 ### 7.8 Invoice tracking (P0)
-- Invoice records are created automatically on send, for message types flagged as invoice. Amount and due date come from the custom parameters mapped in 7.4.
 - Status: Sent, Paid, Overdue (auto-computed when due date passes unpaid).
 - Mark as paid manually, with the paid date.
 - Outstanding dashboard: total outstanding and overdue, filterable by client and project.

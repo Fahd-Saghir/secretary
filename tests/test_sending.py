@@ -3,6 +3,8 @@ import smtplib
 from pathlib import Path
 
 import pytest
+from conftest import install_letters
+from docx import Document as WordDocument
 from sqlalchemy import func, select
 
 from secretary.db.models import Document
@@ -18,7 +20,6 @@ from secretary.services import (
 from secretary.services import message_types as mts
 from secretary.services.settings import SmtpSettings, save_smtp
 
-SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
 TODAY = dt.date(2026, 12, 4)
 
 
@@ -53,13 +54,9 @@ def setup(session, smtp_server):
     project = directory.create_project(session, client, "Marina Tower")
     contact = directory.create_contact(session, client, "Sam Carter", "sam@x.com")
 
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "en", "ar")
-    mts.add_field(session, mt, "Work Description", "long_text", required=True)
-    mts.add_field(session, mt, "Valid Until", "date")
-    for template, sample in zip(mt.templates, ("en", "ar"), strict=True):
-        mts.store_template_file(
-            session, template, (SAMPLES / f"sample_noc_{sample}.docx").read_bytes()
-        )
+    mt = mts.create_message_type(session, "NOC", "en", "ar")
+    install_letters("en", "ar")
+    for template in mt.templates:
         mts.update_template_texts(
             session,
             template,
@@ -75,7 +72,6 @@ def setup(session, smtp_server):
         language="en",
         contacts=[contact],
         date=TODAY,
-        params={"work_description": "Cabling\nTesting"},
     )
     return handler, draft
 
@@ -88,7 +84,7 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
     assert doc.ref == "01-0001" and doc.sent_at is not None
     assert doc.subject == "NOC - Marina Tower"
     assert doc.body == "Dear Sam Carter, ref 01-0001"
-    assert doc.params["work_description"] == "Cabling\nTesting"
+    assert doc.params == {}
 
     (envelope,) = handler.envelopes
     assert set(envelope.rcpt_tos) == {"sam@x.com", "archive@test.com"}
@@ -124,8 +120,8 @@ def test_arabic_message_is_sent_as_rtl_html(session, setup):
 
 def test_invalid_draft_does_not_burn_a_ref(session, setup):
     _, draft = setup
-    draft.params = {}  # required field missing
-    with pytest.raises(ValueError, match="required"):
+    draft.contacts = []
+    with pytest.raises(ValueError, match="at least one contact"):
         sending.send(session, draft)
     assert session.scalar(select(func.count()).select_from(Document)) == 0
     assert (
@@ -189,19 +185,45 @@ def test_existing_archive_file_is_never_overwritten(session, setup):
     assert path.read_bytes() == b"precious"
 
 
-def test_body_modes(session, setup):
+def _letter_text(doc):
+    word = WordDocument(str(archive.absolute(doc.docx_file)))
+    return "\n".join(p.text for p in word.paragraphs)
+
+
+def test_text_defaults_to_the_fixed_text_and_can_be_edited_per_letter(session, setup):
     _, draft = setup
-    mt = draft.message_type
-    draft.body = "My own text"
-    assert sending.render(session, draft, "R1").body == "My own text"  # editable
-    mt.body_mode = "fixed"
     assert sending.render(session, draft, "R1").body == "Dear Sam Carter, ref R1"
-    mt.body_mode = "free"
-    draft.body = None
-    with pytest.raises(ValueError, match="empty"):
-        sending.render(session, draft, "R1")
     draft.body = "  typed  "
     assert sending.render(session, draft, "R1").body == "typed"
+    draft.body = "   "
+    with pytest.raises(ValueError, match="empty"):
+        sending.render(session, draft, "R1")
+
+
+def test_edited_text_is_what_gets_sent_and_logged(session, setup):
+    handler, draft = setup
+    draft.body = "Custom words"
+    doc = sending.send(session, draft)
+    assert doc.body == "Custom words"
+    assert "Custom words" in handler.envelopes[0].content.decode("utf-8", "replace")
+    assert "Custom words" in _letter_text(doc)
+
+
+def test_client_address_is_in_the_rendered_letter(session, setup):
+    _, draft = setup
+    draft.client.address = "Dubai\nUAE"
+    rendered = sending.render(session, draft, "R1")
+    assert rendered.context["client"]["address"] == "Dubai\nUAE"
+    text = _letter_text(sending.send(session, draft))
+    assert "Dubai" in text and "UAE" in text
+
+
+def test_missing_letter_template_blocks_the_send(session, setup):
+    _, draft = setup
+    mts.letter_path("en").unlink()
+    with pytest.raises(ValueError, match="no letter template"):
+        sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
 
 
 def test_validation_rules(session, setup):
@@ -234,18 +256,18 @@ def test_one_ready_language_is_enough(session, setup):
     _, draft = setup
     ar = draft.message_type.templates[1]
     ar.subject_template = ""  # Arabic version broken
-    assert mts.ready_languages(session, draft.message_type) == ["en"]
+    assert mts.ready_languages(draft.message_type) == ["en"]
     assert sending.send(session, draft).status == "sent"
     draft.language = "ar"
     with pytest.raises(ValueError, match="not ready"):
         sending.render(session, draft, "R")
 
 
-def test_multiline_param_cannot_break_the_subject(session, setup):
+def test_multiline_value_cannot_break_the_subject(session, setup):
     _, draft = setup
-    draft.message_type.templates[0].subject_template = "NOC {{ work_description }}"
-    draft.params = {"work_description": "a\r\nBcc: evil@x.com"}
-    assert sending.render(session, draft, "R").subject == "NOC a Bcc: evil@x.com"
+    draft.client.name = "Acme\r\nBcc: evil@x.com"
+    draft.message_type.templates[0].subject_template = "NOC {{ client.name }}"
+    assert sending.render(session, draft, "R").subject == "NOC Acme Bcc: evil@x.com"
 
 
 def test_project_field_added_later_renders_as_blank(session, setup):
@@ -259,7 +281,7 @@ def test_fingerprint_detects_the_same_message(setup):
     _, draft = setup
     same = sending.Draft(**draft.__dict__)
     assert sending.fingerprint(draft) == sending.fingerprint(same)
-    same.params = {"work_description": "Different"}
+    same.params = {"amount": "5"}
     assert sending.fingerprint(draft) != sending.fingerprint(same)
 
 
@@ -299,10 +321,17 @@ def test_identical_message_within_minutes_is_refused_unless_confirmed(session, s
     first = sending.send(session, draft)
     with pytest.raises(sending.DuplicateSendError, match=first.ref):
         sending.send(session, draft)
-    draft.params = {"work_description": "Something different"}
-    assert sending.send(session, draft).status == "sent"  # not identical
-    draft.params = {"work_description": "Cabling\nTesting"}
     assert sending.send(session, draft, allow_duplicate=True).status == "sent"
+
+
+def test_invoices_with_different_amounts_are_not_duplicates(session, setup):
+    _, draft = setup
+    _invoice_type(session, draft)
+    assert sending.send(session, draft).status == "sent"
+    with pytest.raises(sending.DuplicateSendError):
+        sending.send(session, draft)
+    draft.params = {**draft.params, "amount": "99"}
+    assert sending.send(session, draft).status == "sent"
 
 
 def test_a_message_that_is_still_pending_blocks_a_second_send(session, setup):
@@ -336,7 +365,6 @@ def test_crash_mid_send_leaves_a_complete_pending_row(session, setup, monkeypatc
     doc = session.scalars(select(Document)).one()
     assert doc.status == "pending"
     assert doc.subject == "NOC - Marina Tower" and doc.body.startswith("Dear Sam")
-    assert doc.params["work_description"] == "Cabling\nTesting"
 
 
 def test_unexpected_error_keeps_the_content(session, setup, monkeypatch):
@@ -380,14 +408,8 @@ def test_word_fill_errors_are_found_before_a_ref_is_used(session, setup, monkeyp
 
 def _invoice_type(session, draft):
     mt = draft.message_type
-    mts.add_field(session, mt, "Amount", "number")
-    mts.add_field(session, mt, "Due", "date")
-    mts.set_invoice_tracking(session, mt, True, "amount", "due")
-    draft.params = {
-        "work_description": "x",
-        "amount": "1,250.50",
-        "due": dt.date(2027, 1, 15),
-    }
+    mts.update_message_type(session, mt, mt.name, "", True)
+    draft.params = {"amount": "1,250.50", "due_date": dt.date(2027, 1, 15)}
 
 
 def test_sending_an_invoice_creates_the_invoice_record(session, setup):
@@ -439,3 +461,46 @@ def test_configured_ref_format_is_used_for_sending(session, setup):
     draft.client.abbreviation = "ACME"
     mts.set_ref_format(session, draft.message_type, "{client}-{yyyy}-{seq:3}", "yearly")
     assert sending.send(session, draft).ref == "ACME-2026-001"
+
+
+def test_invoice_params_are_stored_and_usable_in_the_text(session, setup):
+    _, draft = setup
+    _invoice_type(session, draft)
+    for t in draft.message_type.templates:
+        t.body_template = "Please pay {{ amount }} by {{ due_date }}."
+    doc = sending.send(session, draft)
+    assert doc.status == "sent"
+    assert doc.params == {"amount": "1250.50", "due_date": "2027-01-15"}
+    assert doc.body == "Please pay 1250.50 by 2027-01-15."
+
+
+def test_invoice_without_due_date_is_allowed(session, setup):
+    from secretary.db.models import Invoice
+
+    _, draft = setup
+    _invoice_type(session, draft)
+    draft.params = {"amount": "10", "due_date": ""}
+    assert sending.send(session, draft).status == "sent"
+    assert session.scalars(select(Invoice)).one().due_date is None
+
+
+def test_invoice_amount_is_required(session, setup):
+    _, draft = setup
+    _invoice_type(session, draft)
+    draft.params = {}
+    with pytest.raises(ValueError, match="Enter the invoice amount"):
+        sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
+
+
+def test_params_are_ignored_for_non_invoice_types(session, setup):
+    _, draft = setup
+    draft.params = {"amount": "oops"}
+    assert sending.send(session, draft).params == {}
+
+
+def test_amount_in_the_text_is_refused_for_non_invoice_types(session, setup):
+    _, draft = setup
+    draft.message_type.templates[0].body_template = "Pay {{ amount }}"
+    with pytest.raises(ValueError, match="unknown placeholders: amount"):
+        sending.render(session, draft, "R")

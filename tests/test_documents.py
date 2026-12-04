@@ -12,7 +12,7 @@ SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
 
 
 def _context(**overrides):
-    client = Client(name="Acme Co", abbreviation="ACME")
+    client = Client(name="Acme Co", abbreviation="ACME", address="Dubai, UAE")
     project = Project(
         name="Marina Tower",
         code="MT-01",
@@ -20,7 +20,7 @@ def _context(**overrides):
         custom_values={"po_number": "PO-9"},
     )
     contacts = [Contact(name="Sam Carter", email="sam@a.com", role="Engineer")]
-    params = {"work_description": "Cabling\nTesting", "valid_until": "2026-12-31"}
+    params = {}
     context = documents.build_context(
         client,
         project,
@@ -28,7 +28,7 @@ def _context(**overrides):
         dt.date(2026, 12, 4),
         "NOC-0001",
         "NOC for Marina Tower",
-        "Please find the NOC attached.",
+        "Please find the NOC attached.\nCabling and testing",
         params,
     )
     context.update(overrides)
@@ -62,22 +62,21 @@ def test_render_text_ok_and_strict():
 
 def test_render_english_docx(tmp_path):
     out = documents.render_docx(
-        SAMPLES / "sample_noc_en.docx", _context(), tmp_path / "o.docx"
+        SAMPLES / "letter_en.docx", _context(), tmp_path / "o.docx"
     )
     text = _text(out)
     assert "Ref: NOC-0001" in text
     assert "To: Sam Carter, Engineer" in text
     assert "Please find the NOC attached." in text
-    assert "Cabling" in text and "Testing" in text  # line break kept
+    assert "Cabling and testing" in text
+    assert "Dubai, UAE" in text  # client address
     assert "{{" not in text
 
 
 def test_render_arabic_docx_keeps_arabic_and_rtl(tmp_path):
     ctx = _context(subject="إشعار عدم ممانعة", body="مرحبا بكم")
-    ctx["client"] = {"name": "شركة الخليج", "abbreviation": "GULF"}
-    out = documents.render_docx(
-        SAMPLES / "sample_noc_ar.docx", ctx, tmp_path / "o.docx"
-    )
+    ctx["client"] = {"name": "شركة الخليج", "abbreviation": "GULF", "address": "دبي"}
+    out = documents.render_docx(SAMPLES / "letter_ar.docx", ctx, tmp_path / "o.docx")
     text = _text(out)
     assert "المرجع: NOC-0001" in text
     assert "إشعار عدم ممانعة" in text
@@ -96,21 +95,21 @@ def test_render_arabic_docx_keeps_arabic_and_rtl(tmp_path):
 
 def test_missing_value_in_docx_is_a_clear_error(tmp_path):
     ctx = _context()
-    del ctx["work_description"]
-    with pytest.raises(RenderError, match="work_description"):
-        documents.render_docx(SAMPLES / "sample_noc_en.docx", ctx, tmp_path / "o.docx")
+    del ctx["ref"]
+    with pytest.raises(RenderError, match="ref"):
+        documents.render_docx(SAMPLES / "letter_en.docx", ctx, tmp_path / "o.docx")
 
 
 def test_docx_variables():
     assert {"ref", "project", "client"} <= documents.docx_variables(
-        SAMPLES / "sample_noc_en.docx"
+        SAMPLES / "letter_en.docx"
     )
 
 
 @pytest.mark.skipif(
     not documents.word_available(), reason="Microsoft Word not installed"
 )
-@pytest.mark.parametrize("name", ["sample_noc_en.docx", "sample_noc_ar.docx"])
+@pytest.mark.parametrize("name", ["letter_en.docx", "letter_ar.docx"])
 def test_pdf_conversion_with_word(tmp_path, name):
     docx = documents.render_docx(SAMPLES / name, _context(), tmp_path / "o.docx")
     pdf = documents.convert_to_pdf(docx, tmp_path / "o.pdf")
@@ -126,9 +125,7 @@ def test_pdf_conversion_without_word_is_a_clear_error(tmp_path, monkeypatch):
 def test_special_characters_survive_in_word_output(tmp_path):
     ctx = _context()
     ctx["client"]["name"] = 'Smith & Sons <Ltd> "x"'
-    out = documents.render_docx(
-        SAMPLES / "sample_noc_en.docx", ctx, tmp_path / "o.docx"
-    )
+    out = documents.render_docx(SAMPLES / "letter_en.docx", ctx, tmp_path / "o.docx")
     assert 'Smith & Sons <Ltd> "x"' in _text(out)
 
 

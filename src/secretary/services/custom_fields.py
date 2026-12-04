@@ -173,6 +173,29 @@ def move_definition(
     session.flush()
 
 
+def parse_number(raw, label: str) -> str:
+    """A number as exact decimal text. Accepts 1,500.25; rejects 1,5, NaN,
+    1e400 and 1_000."""
+    text = str(raw).strip()
+    if _THOUSANDS_RE.fullmatch(text):
+        text = text.replace(",", "")
+    if not _NUMBER_RE.fullmatch(text):
+        raise ValueError(f"{label} must be a number.")
+    return str(Decimal(text))
+
+
+def parse_date(raw, label: str) -> str:
+    """A date (or ISO text) as ISO text."""
+    if isinstance(raw, dt.datetime):
+        return raw.date().isoformat()
+    if isinstance(raw, dt.date):
+        return raw.isoformat()
+    try:
+        return dt.date.fromisoformat(str(raw).strip()).isoformat()
+    except ValueError:
+        raise ValueError(f"{label} must be a valid date.") from None
+
+
 def normalize_value(definition: CustomFieldDef, raw) -> str:
     """Validate a raw value and return its stored (string) form.
 
@@ -184,21 +207,9 @@ def normalize_value(definition: CustomFieldDef, raw) -> str:
             raise ValueError(f"{definition.label} is required.")
         return ""
     if definition.field_type == "number":
-        text = str(raw).strip()
-        if _THOUSANDS_RE.fullmatch(text):
-            text = text.replace(",", "")
-        if not _NUMBER_RE.fullmatch(text):  # also rejects "1,5", NaN, 1e400, 1_000
-            raise ValueError(f"{definition.label} must be a number.")
-        return str(Decimal(text))
+        return parse_number(raw, definition.label)
     if definition.field_type == "date":
-        if isinstance(raw, dt.datetime):
-            return raw.date().isoformat()
-        if isinstance(raw, dt.date):
-            return raw.isoformat()
-        try:
-            return dt.date.fromisoformat(str(raw).strip()).isoformat()
-        except ValueError:
-            raise ValueError(f"{definition.label} must be a valid date.") from None
+        return parse_date(raw, definition.label)
     if definition.field_type == "dropdown":
         if raw not in definition.options:
             raise ValueError(f"{definition.label}: choose one of the listed options.")

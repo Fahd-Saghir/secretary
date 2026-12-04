@@ -13,7 +13,7 @@ D = dt.date(2026, 12, 4)
 def parts(session):
     client = directory.create_client(session, "Acme Co", "acme")
     other = directory.create_client(session, "Beta Ltd", "beta")
-    mt = mts.create_message_type(session, "Invoice", "invoice", "free", "en")
+    mt = mts.create_message_type(session, "Invoice", "en")
     return client, other, mt
 
 
@@ -55,7 +55,7 @@ def test_per_client_sequences_are_independent(session, parts):
 
 def test_sequences_are_per_message_type(session, parts):
     client, _, mt = parts
-    second = mts.create_message_type(session, "NOC", "noc", "free", "en")
+    second = mts.create_message_type(session, "NOC", "en")
     refs.reserve_ref(session, mt, client, D)
     assert refs.suggest_ref(session, second, client, D) == "02-0001"
 
@@ -84,7 +84,7 @@ def test_types_sharing_a_format_never_get_the_same_ref(session, parts):
     from secretary.db.models import Document
 
     client, _, mt = parts
-    other = mts.create_message_type(session, "NOC", "noc", "free", "en")
+    other = mts.create_message_type(session, "NOC", "en")
     project = directory.create_project(session, client, "P")
     mts.set_ref_format(session, mt, "{seq:4}", "continuous")
     mts.set_ref_format(session, other, "{seq:4}", "continuous")
@@ -125,7 +125,7 @@ def _use(session, mt, client, project, ref):
 def test_ref_clash_ignoring_case_is_skipped(session, parts):
     client, _, mt = parts
     project = directory.create_project(session, client, "P")
-    other = mts.create_message_type(session, "NOC", "noc", "free", "en")
+    other = mts.create_message_type(session, "NOC", "en")
     mts.set_ref_format(session, mt, "inv-{seq}", "continuous")
     mts.set_ref_format(session, other, "INV-{seq}", "continuous")
     assert refs.suggest_ref(session, mt, client, D) == "inv-1"

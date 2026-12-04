@@ -23,6 +23,8 @@ class Client(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     abbreviation: Mapped[str] = mapped_column(String(20), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    # Lines printed under the name in a letter, e.g. city and department.
+    address: Mapped[str] = mapped_column(Text, default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
@@ -64,9 +66,8 @@ class Project(Base):
 
 
 class CustomFieldDef(Base):
-    """Admin-defined extra field. `scope` says what it extends ("project" or
-    "message_type"); `owner_id` is the message type id for message_type fields
-    and 0 for project fields (shared by all projects)."""
+    """Admin-defined extra project field. `scope` is always "project" and
+    `owner_id` 0 (shared by all projects)."""
 
     __tablename__ = "custom_field_def"
     __table_args__ = (UniqueConstraint("scope", "owner_id", "key"),)
@@ -84,17 +85,14 @@ class CustomFieldDef(Base):
 
 
 class MessageType(Base):
-    """A kind of email/document the user can send (NOC, invoice, ...)."""
+    """A kind of letter the user can send. Its subject and text are fixed per
+    language; only the date (and, for invoices, amount and due date) is typed."""
 
     __tablename__ = "message_type"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200), unique=True)
-    category: Mapped[str] = mapped_column(String(30), default="other")
-    body_mode: Mapped[str] = mapped_column(String(20), default="editable")
     tracked_as_invoice: Mapped[bool] = mapped_column(default=False)
-    amount_field_key: Mapped[str] = mapped_column(String(50), default="")
-    due_date_field_key: Mapped[str] = mapped_column(String(50), default="")
     default_cc: Mapped[str] = mapped_column(Text, default="")
     # Reference number format, e.g. "{client}-{yyyy}-{seq:3}"; empty = default.
     ref_format: Mapped[str] = mapped_column(String(200), default="")
@@ -110,8 +108,8 @@ class MessageType(Base):
 
 
 class MessageTemplate(Base):
-    """One language version of a message type: Word template plus email text.
-    Every message type has one primary language and at most one more."""
+    """One language version of a message type: its subject and text. Every
+    message type has one primary language and at most one more."""
 
     __tablename__ = "message_template"
     __table_args__ = (UniqueConstraint("message_type_id", "language"),)
@@ -120,7 +118,6 @@ class MessageTemplate(Base):
     message_type_id: Mapped[int] = mapped_column(ForeignKey("message_type.id"))
     language: Mapped[str] = mapped_column(String(10))
     is_primary: Mapped[bool] = mapped_column(default=False)
-    template_file: Mapped[str] = mapped_column(String(500), default="")
     subject_template: Mapped[str] = mapped_column(Text, default="")
     body_template: Mapped[str] = mapped_column(Text, default="")
 
