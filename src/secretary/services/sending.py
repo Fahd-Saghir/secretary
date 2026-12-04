@@ -1,0 +1,287 @@
+"""The send flow: validate, preview, send, archive and log.
+
+Order of work in `send`:
+1. Cheap checks that cost nothing (settings, password, Word, a dry-run render),
+   so a mistake never uses up a reference number.
+2. Reserve the ref and write the Document row (status "pending"), then commit.
+   From here on the ref is on record, whatever happens next.
+3. Render the Word file and PDF into the archive, email the PDF, and record
+   the outcome: sent, partial (some recipients refused) or failed.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import html
+import json
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from secretary.db.models import (
+    Client,
+    Contact,
+    Document,
+    MessageTemplate,
+    MessageType,
+    Project,
+    _now,
+)
+from secretary.services import archive, custom_fields, documents, refs, smtp
+from secretary.services import message_types as mts
+from secretary.services.directory import valid_email
+from secretary.services.settings import SmtpSettings, load_smtp
+
+
+@dataclass
+class Draft:
+    """Everything the user chose on the send screen."""
+
+    client: Client
+    project: Project
+    message_type: MessageType
+    language: str
+    contacts: list[Contact]
+    date: dt.date
+    cc: list[str] = field(default_factory=list)
+    params: dict = field(default_factory=dict)  # raw values from the form
+    body: str | None = None  # text the user typed; None = use the template text
+
+
+@dataclass
+class Rendered:
+    template: MessageTemplate
+    params: dict
+    context: dict
+    subject: str
+    body: str
+
+
+def _template_for(draft: Draft) -> MessageTemplate:
+    return next(
+        (t for t in draft.message_type.templates if t.language == draft.language),
+        None,
+    )
+
+
+def _validate(session: Session, draft: Draft) -> MessageTemplate:
+    client, project, mt = draft.client, draft.project, draft.message_type
+    if client.archived or project.archived or mt.archived:
+        raise ValueError("The client, project and message type must all be active.")
+    if project.client_id != client.id:
+        raise ValueError("That project does not belong to this client.")
+    if not draft.contacts:
+        raise ValueError("Choose at least one contact.")
+    for contact in draft.contacts:
+        if contact.client_id != client.id or contact.archived:
+            raise ValueError(f"{contact.name} is not an active contact of this client.")
+    for address in draft.cc:
+        if not valid_email(address):
+            raise ValueError(f"CC: '{address}' is not a valid email address.")
+    template = _template_for(draft)
+    if template is None:
+        raise ValueError(f"'{mt.name}' has no {draft.language} version.")
+    problems = mts.check_template(session, mt, template)
+    if problems:
+        raise ValueError("This message type is not ready:\n" + "\n".join(problems))
+    return template
+
+
+def render(session: Session, draft: Draft, ref: str) -> Rendered:
+    """Validate the draft and produce the final subject and body. Raises
+    ValueError (RenderError is one) with a message fit to show the user."""
+    template = _validate(session, draft)
+    mt = draft.message_type
+    params = custom_fields.normalize_values(mts.list_fields(session, mt), draft.params)
+    context = documents.build_context(
+        draft.client, draft.project, draft.contacts, draft.date, ref, "", "", params
+    )
+    # Project fields added after this project was created have no value yet.
+    for definition in custom_fields.list_definitions(session, "project"):
+        context["project"].setdefault(definition.key, "")
+
+    subject = documents.render_subject(template.subject_template, context)
+    if not subject:
+        raise ValueError("The email subject is empty.")
+    context["subject"] = subject
+
+    typed = draft.body if mt.body_mode != "fixed" else None
+    if typed is None and mt.body_mode != "free":
+        body = documents.render_text(template.body_template, context).strip()
+    else:
+        body = (typed or "").strip()
+    if not body:
+        raise ValueError("The email text is empty.")
+    context["body"] = body
+    return Rendered(template, params, context, subject, body)
+
+
+def preview(
+    session: Session, draft: Draft, out_dir: Path
+) -> tuple[Rendered, documents.RenderedFiles]:
+    """Render with the suggested ref, without reserving it or sending anything."""
+    rendered = render(session, draft, refs.suggest_ref(session, draft.message_type))
+    files = documents.render_files(
+        mts.template_path(rendered.template), rendered.context, out_dir, "preview"
+    )
+    return rendered, files
+
+
+def fingerprint(draft: Draft) -> str:
+    """Identifies "the same message", so the screen can warn about a double send."""
+    key = [
+        draft.client.id,
+        draft.project.id,
+        draft.message_type.id,
+        draft.language,
+        sorted(c.id for c in draft.contacts),
+        sorted(draft.cc),
+        draft.date.isoformat(),
+        {k: str(v) for k, v in draft.params.items()},
+        draft.body,
+    ]
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
+class DuplicateSendError(ValueError):
+    """An identical message was sent (or is being sent) a moment ago."""
+
+
+DUPLICATE_WINDOW = dt.timedelta(minutes=5)
+
+
+def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
+    recent = session.scalars(
+        select(Document).where(
+            Document.client_id == draft.client.id,
+            Document.project_id == draft.project.id,
+            Document.message_type_id == draft.message_type.id,
+            Document.status != "failed",
+            Document.created_at > _now() - DUPLICATE_WINDOW,
+        )
+    )
+    to = sorted(c.email for c in draft.contacts)
+    for doc in recent:
+        if sorted(doc.to_addresses) == to and doc.params == rendered.params:
+            raise DuplicateSendError(
+                f"An identical message was already sent a moment ago "
+                f"(reference {doc.ref}, {doc.status}). Check the Send log."
+            )
+
+
+def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Document:
+    """Send the message. Raises ValueError (or MissingPasswordError) if it cannot
+    even be attempted; nothing is recorded then. Once a ref is reserved, every
+    outcome, including failure, is recorded on the returned Document."""
+    settings = load_smtp(session)
+    settings.validate()
+    if not smtp.get_password(settings.login):
+        raise smtp.MissingPasswordError(smtp.credential_hint(settings.login))
+    if not documents.word_available():
+        raise documents.RenderError(
+            "Microsoft Word is required to create PDFs but was not found."
+        )
+    # Dry run, including the Word fill: problems found now cost no ref number.
+    trial = render(session, draft, refs.suggest_ref(session, draft.message_type))
+    with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
+        documents.render_docx(
+            mts.template_path(trial.template), trial.context, Path(tmp) / "dry.docx"
+        )
+    if not allow_duplicate:
+        _check_not_duplicate(session, draft, trial)
+
+    ref = refs.reserve_ref(session, draft.message_type)
+    rendered = render(session, draft, ref)  # same inputs, so this cannot differ
+    docx_file, pdf_file = archive.relative_paths(
+        draft.client.name, draft.project.name, draft.date, ref
+    )
+    doc = Document(
+        ref=ref,
+        message_type_id=draft.message_type.id,
+        client_id=draft.client.id,
+        project_id=draft.project.id,
+        language=draft.language,
+        doc_date=draft.date,
+        params=rendered.params,
+        subject=rendered.subject,
+        body=rendered.body,
+        to_addresses=[c.email for c in draft.contacts],
+        cc_addresses=list(draft.cc),
+        bcc_address=settings.bcc_address,
+        docx_file=docx_file,
+        pdf_file=pdf_file,
+    )
+    session.add(doc)
+    # Ref and full content are on record before any slow step, so a crash from
+    # here on leaves a complete "interrupted" row rather than an empty one.
+    session.commit()
+
+    _deliver(session, doc, rendered, settings)
+    return doc
+
+
+def _deliver(
+    session: Session, doc: Document, rendered: Rendered, settings: SmtpSettings
+) -> None:
+    try:
+        docx_path = archive.absolute(doc.docx_file)
+        pdf_path = archive.absolute(doc.pdf_file)
+        if docx_path.exists() or pdf_path.exists():
+            raise documents.RenderError(
+                f"Archive files for {doc.ref} already exist; nothing was overwritten."
+            )
+        files = documents.render_files(
+            mts.template_path(rendered.template),
+            rendered.context,
+            docx_path.parent,
+            docx_path.stem,
+        )
+        if files.pdf_path is None:
+            raise documents.RenderError(files.pdf_error)
+
+        rtl = doc.language in mts.RTL_LANGUAGES
+        message = smtp.build_message(
+            settings,
+            to=doc.to_addresses,
+            cc=doc.cc_addresses,
+            subject=doc.subject,
+            body=doc.body,
+            html=html.escape(doc.body).replace("\n", "<br>") if rtl else None,
+            rtl=rtl,
+            pdf=(pdf_path.name, pdf_path.read_bytes()),
+        )
+        smtp.send_message(settings, message)
+        doc.status, doc.sent_at = "sent", _now()
+    except smtp.SmtpSendError as e:  # delivered to some recipients only
+        doc.status, doc.error, doc.sent_at = "partial", str(e), _now()
+    except smtp.SmtpUncertainError as e:  # may or may not have been delivered
+        doc.status, doc.error = "uncertain", str(e)
+    except (ValueError, smtp.MissingPasswordError) as e:
+        doc.status, doc.error = "failed", str(e)
+    except Exception as e:  # noqa: BLE001 - the outcome must always be recorded
+        session.rollback()  # the row and its content were committed earlier
+        doc.status, doc.error = "failed", f"Sending failed ({type(e).__name__}): {e}"
+    session.commit()
+
+
+def recent_documents(
+    session: Session, status: str = "", limit: int = 200
+) -> list[Document]:
+    """Newest first, with the related names loaded in one query."""
+    stmt = (
+        select(Document)
+        .options(
+            joinedload(Document.message_type),
+            joinedload(Document.client),
+            joinedload(Document.project),
+        )
+        .order_by(Document.created_at.desc(), Document.id.desc())
+        .limit(limit)
+    )
+    if status:
+        stmt = stmt.where(Document.status == status)
+    return list(session.scalars(stmt))

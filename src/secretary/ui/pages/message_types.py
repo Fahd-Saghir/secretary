@@ -295,9 +295,10 @@ with db() as session:
                         st.error(str(e))
                         result = None
                     else:  # read the files before the folder is removed
-                        docx_bytes = result.docx_path.read_bytes()
+                        files = result.files
+                        docx_bytes = files.docx_path.read_bytes()
                         pdf_bytes = (
-                            result.pdf_path.read_bytes() if result.pdf_path else None
+                            files.pdf_path.read_bytes() if files.pdf_path else None
                         )
                 if result:
                     st.markdown(f"**Subject:** {result.subject}")
@@ -316,4 +317,4 @@ with db() as session:
                             key=f"dl_pdf_{template.id}",
                         )
                     else:
-                        st.warning(f"PDF not created: {result.pdf_error}")
+                        st.warning(f"PDF not created: {files.pdf_error}")

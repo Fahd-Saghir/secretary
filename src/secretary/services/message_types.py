@@ -37,6 +37,7 @@ BODY_MODES = {
     "free": "Free text typed each time",
 }
 LANGUAGES = {"en": "English", "ar": "Arabic"}
+RTL_LANGUAGES = frozenset({"ar"})
 SCOPE = "message_type"
 NAME_MAX = 200
 MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
@@ -132,6 +133,10 @@ def list_message_types(session: Session, include_archived: bool = False):
 def set_archived(session: Session, mt: MessageType, flag: bool) -> None:
     mt.archived = flag
     session.flush()
+
+
+def default_cc_list(mt: MessageType) -> list[str]:
+    return [a.strip() for a in mt.default_cc.split(",") if a.strip()]
 
 
 # ---- languages and templates ------------------------------------------------
@@ -247,9 +252,7 @@ def set_invoice_tracking(
 class SampleRender:
     subject: str
     body: str
-    docx_path: Path
-    pdf_path: Path | None
-    pdf_error: str = ""
+    files: documents.RenderedFiles
 
 
 def render_sample(
@@ -280,13 +283,8 @@ def render_sample(
     )
     context["subject"] = documents.render_subject(template.subject_template, context)
     context["body"] = documents.render_text(template.body_template, context)
-    docx_path = documents.render_docx(path, context, out_dir / "test.docx")
-    result = SampleRender(context["subject"], context["body"], docx_path, None)
-    try:
-        result.pdf_path = documents.convert_to_pdf(docx_path, out_dir / "test.pdf")
-    except documents.RenderError as e:
-        result.pdf_error = str(e)
-    return result
+    files = documents.render_files(path, context, out_dir, "test")
+    return SampleRender(context["subject"], context["body"], files)
 
 
 # ---- checks -----------------------------------------------------------------
@@ -296,42 +294,53 @@ def allowed_placeholders(session: Session, mt: MessageType) -> set[str]:
     return set(custom_fields.RESERVED_KEYS) | {f.key for f in list_fields(session, mt)}
 
 
-def check_message_type(session: Session, mt: MessageType) -> list[str]:
-    """Problems that would stop this message type from being sent. Empty = ready."""
+def check_template(
+    session: Session, mt: MessageType, template: MessageTemplate
+) -> list[str]:
+    """Problems that would stop one language of a message type from being sent."""
     problems: list[str] = []
     allowed = allowed_placeholders(session, mt)
-    for template in mt.templates:
-        lang = LANGUAGES.get(template.language, template.language)
-        path = template_path(template)
-        if path is None or not path.exists():
-            problems.append(f"{lang}: no Word template uploaded.")
+    lang = LANGUAGES.get(template.language, template.language)
+    path = template_path(template)
+    if path is None or not path.exists():
+        problems.append(f"{lang}: no Word template uploaded.")
+    else:
+        try:
+            unknown = documents.docx_variables(path) - allowed
+        except documents.RenderError as e:
+            problems.append(f"{lang}: {e}")
         else:
-            try:
-                unknown = documents.docx_variables(path) - allowed
-            except documents.RenderError as e:
-                problems.append(f"{lang}: {e}")
-            else:
-                if unknown:
-                    problems.append(
-                        f"{lang}: the Word file uses unknown placeholders: "
-                        + ", ".join(sorted(unknown))
-                    )
-        if not template.subject_template.strip():
-            problems.append(f"{lang}: the email subject is empty.")
-        if not template.body_template.strip() and mt.body_mode != "free":
-            problems.append(f"{lang}: the email body text is empty.")
-        for label, text in (
-            ("subject", template.subject_template),
-            ("body", template.body_template),
-        ):
-            try:
-                unknown = documents.text_variables(text) - allowed
-            except documents.RenderError as e:
-                problems.append(f"{lang} {label}: {e}")
-            else:
-                if unknown:
-                    problems.append(
-                        f"{lang} {label} uses unknown placeholders: "
-                        + ", ".join(sorted(unknown))
-                    )
+            if unknown:
+                problems.append(
+                    f"{lang}: the Word file uses unknown placeholders: "
+                    + ", ".join(sorted(unknown))
+                )
+    if not template.subject_template.strip():
+        problems.append(f"{lang}: the email subject is empty.")
+    if not template.body_template.strip() and mt.body_mode != "free":
+        problems.append(f"{lang}: the email body text is empty.")
+    for label, text in (
+        ("subject", template.subject_template),
+        ("body", template.body_template),
+    ):
+        try:
+            unknown = documents.text_variables(text) - allowed
+        except documents.RenderError as e:
+            problems.append(f"{lang} {label}: {e}")
+        else:
+            if unknown:
+                problems.append(
+                    f"{lang} {label} uses unknown placeholders: "
+                    + ", ".join(sorted(unknown))
+                )
     return problems
+
+
+def check_message_type(session: Session, mt: MessageType) -> list[str]:
+    """Problems with any language of this message type. Empty = all ready."""
+    return [p for t in mt.templates for p in check_template(session, mt, t)]
+
+
+def ready_languages(session: Session, mt: MessageType) -> list[str]:
+    """Languages that can be sent today (one working language is enough)."""
+    return [t.language for t in mt.templates if not check_template(session, mt, t)]

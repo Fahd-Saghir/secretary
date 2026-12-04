@@ -9,7 +9,15 @@ from streamlit.testing.v1 import AppTest
 import secretary.ui
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
-NAMES = ["home", "clients", "projects", "project_fields", "message_types", "settings"]
+NAMES = [
+    "send",
+    "send_log",
+    "clients",
+    "projects",
+    "project_fields",
+    "message_types",
+    "settings",
+]
 
 
 @pytest.fixture(autouse=True)

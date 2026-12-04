@@ -151,9 +151,9 @@ def test_render_sample_english(session, tmp_path):
     result = mts.render_sample(session, mt, en, tmp_path / "out")
     assert result.subject == "NOC - Sample Project"
     assert result.body == "Dear Sam Carter"
-    assert result.docx_path.exists()
+    assert result.files.docx_path.exists()
     # PDF needs Word; either way the Word output must be available
-    assert result.pdf_path is not None or result.pdf_error
+    assert result.files.pdf_path is not None or result.files.pdf_error
 
 
 def test_render_sample_needs_template_and_valid_text(session, tmp_path):
