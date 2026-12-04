@@ -14,7 +14,9 @@ from secretary.db.models import Document, Invoice, MessageType
 STATUSES = {"sent": "Sent", "overdue": "Overdue", "paid": "Paid"}
 
 
-def terms(mt: MessageType, params: dict) -> tuple[Decimal, dt.date | None]:
+def terms(
+    mt: MessageType, params: dict, issue_date: dt.date
+) -> tuple[Decimal, dt.date | None]:
     """Amount and due date from a message's (already validated) fields."""
     raw_amount = params.get(mt.amount_field_key, "")
     if not raw_amount:
@@ -23,7 +25,10 @@ def terms(mt: MessageType, params: dict) -> tuple[Decimal, dt.date | None]:
     if amount <= 0:
         raise ValueError("The invoice amount must be more than zero.")
     raw_due = params.get(mt.due_date_field_key, "") if mt.due_date_field_key else ""
-    return amount, dt.date.fromisoformat(raw_due) if raw_due else None
+    due = dt.date.fromisoformat(raw_due) if raw_due else None
+    if due and due < issue_date:
+        raise ValueError("The due date cannot be before the invoice date.")
+    return amount, due
 
 
 def create_for_document(session: Session, doc: Document) -> Invoice | None:
@@ -31,7 +36,7 @@ def create_for_document(session: Session, doc: Document) -> Invoice | None:
     mt = doc.message_type
     if not mt.tracked_as_invoice:
         return None
-    amount, due = terms(mt, doc.params)
+    amount, due = terms(mt, doc.params, doc.doc_date)
     invoice = Invoice(document=doc, amount=str(amount), due_date=due)
     session.add(invoice)
     return invoice

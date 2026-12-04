@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import streamlit as st
 
-from secretary.services import directory, invoices
+from secretary.services import directory, invoices, sending
 from secretary.ui.common import db, flash, show_flash
 
 TABLE_LIMIT = 500
@@ -88,6 +88,9 @@ with db() as session:
                 "Due": i.due_date,
                 "Amount": money(i.amount),
                 "Status": invoices.STATUSES[invoices.status(i, today)],
+                "Delivery": ""
+                if i.document.status == "sent"
+                else sending.STATUS_LABELS[i.document.status],
                 "Paid": i.paid_date,
             }
             for i in rows

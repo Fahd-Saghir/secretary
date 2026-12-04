@@ -106,7 +106,7 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     mt = draft.message_type
     params = custom_fields.normalize_values(mts.list_fields(session, mt), draft.params)
     if mt.tracked_as_invoice:
-        invoices.terms(mt, params)  # an invoice needs a valid amount
+        invoices.terms(mt, params, draft.date)  # an invoice needs a valid amount
     context = documents.build_context(
         draft.client, draft.project, draft.contacts, draft.date, ref, "", "", params
     )
@@ -163,6 +163,15 @@ def fingerprint(draft: Draft) -> str:
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
+STATUS_LABELS = {
+    "sent": "Sent",
+    "partial": "Partly sent",
+    "uncertain": "Unknown (check BCC)",
+    "failed": "Failed",
+    "pending": "Interrupted",
+}
+
+
 class DuplicateSendError(ValueError):
     """An identical message was sent (or is being sent) a moment ago."""
 
@@ -210,8 +219,12 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     if not allow_duplicate:
         _check_not_duplicate(session, draft, trial)
 
-    ref = refs.reserve_ref(session, draft.message_type, draft.client, draft.date)
-    rendered = render(session, draft, ref)  # same inputs, so this cannot differ
+    try:
+        ref = refs.reserve_ref(session, draft.message_type, draft.client, draft.date)
+        rendered = render(session, draft, ref)  # same inputs, so this cannot differ
+    except BaseException:
+        session.rollback()  # never leave a reserved number half-applied
+        raise
     docx_file, pdf_file = archive.relative_paths(
         draft.client.name, draft.project.name, draft.date, ref
     )

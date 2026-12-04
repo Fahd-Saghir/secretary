@@ -43,14 +43,17 @@ def _invoice(session, world, n, amount, due, project=None):
 
 def test_terms_validation(world):
     mt = world[3]
-    assert invoices.terms(mt, {"amount": "10.50", "due": "2027-01-02"}) == (
+    issued = dt.date(2026, 11, 1)
+    assert invoices.terms(mt, {"amount": "10.50", "due": "2027-01-02"}, issued) == (
         Decimal("10.50"),
         dt.date(2027, 1, 2),
     )
-    assert invoices.terms(mt, {"amount": "5", "due": ""})[1] is None
+    assert invoices.terms(mt, {"amount": "5", "due": ""}, issued)[1] is None
+    with pytest.raises(ValueError, match="before the invoice date"):
+        invoices.terms(mt, {"amount": "5", "due": "2026-10-31"}, issued)
     for bad in ("", "0", "-1"):
         with pytest.raises(ValueError):
-            invoices.terms(mt, {"amount": bad})
+            invoices.terms(mt, {"amount": bad}, issued)
 
 
 def test_status_from_dates(session, world):

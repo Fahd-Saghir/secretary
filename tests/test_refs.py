@@ -80,13 +80,87 @@ def test_format_validation(fmt, scope, message):
         refs.validate_format(fmt, scope)
 
 
-def test_two_types_cannot_share_a_format(session, parts):
-    _, _, mt = parts
+def test_types_sharing_a_format_never_get_the_same_ref(session, parts):
+    from secretary.db.models import Document
+
+    client, _, mt = parts
     other = mts.create_message_type(session, "NOC", "noc", "free", "en")
+    project = directory.create_project(session, client, "P")
     mts.set_ref_format(session, mt, "{seq:4}", "continuous")
-    with pytest.raises(ValueError, match="already uses this format"):
-        mts.set_ref_format(session, other, "{seq:4}", "continuous")
-    mts.set_ref_format(session, other, "{type}-{seq:4}", "continuous")
+    mts.set_ref_format(session, other, "{seq:4}", "continuous")
+    issued = []
+    for message_type in (mt, other, mt, other):
+        ref = refs.reserve_ref(session, message_type, client, D)
+        session.add(
+            Document(
+                ref=ref,
+                message_type_id=message_type.id,
+                client_id=client.id,
+                project_id=project.id,
+                language="en",
+                doc_date=D,
+            )
+        )
+        session.flush()
+        issued.append(ref)
+    assert issued == ["0001", "0002", "0003", "0004"]
+
+
+def _use(session, mt, client, project, ref):
+    from secretary.db.models import Document
+
+    session.add(
+        Document(
+            ref=ref,
+            message_type_id=mt.id,
+            client_id=client.id,
+            project_id=project.id,
+            language="en",
+            doc_date=D,
+        )
+    )
+    session.flush()
+
+
+def test_ref_clash_ignoring_case_is_skipped(session, parts):
+    client, _, mt = parts
+    project = directory.create_project(session, client, "P")
+    other = mts.create_message_type(session, "NOC", "noc", "free", "en")
+    mts.set_ref_format(session, mt, "inv-{seq}", "continuous")
+    mts.set_ref_format(session, other, "INV-{seq}", "continuous")
+    assert refs.suggest_ref(session, mt, client, D) == "inv-1"
+    _use(session, mt, client, project, refs.reserve_ref(session, mt, client, D))
+    assert refs.suggest_ref(session, other, client, D) == "INV-2"  # inv-1 is taken
+
+
+def test_changing_scope_after_use_continues_instead_of_colliding(session, parts):
+    client, _, mt = parts
+    project = directory.create_project(session, client, "P")
+    mts.set_ref_format(session, mt, "{client}-{seq:3}", "continuous")
+    for _ in range(3):
+        _use(session, mt, client, project, refs.reserve_ref(session, mt, client, D))
+    mts.set_ref_format(session, mt, "{client}-{seq:3}", "client")  # new sequence
+    assert refs.suggest_ref(session, mt, client, D) == "ACME-004"
+    assert refs.reserve_ref(session, mt, client, D) == "ACME-004"
+
+
+def test_ref_longer_than_a_file_name_part_is_refused(session, parts):
+    client, _, mt = parts
+    mts.set_ref_format(session, mt, "x" * 70 + "{seq}", "continuous")
+    with pytest.raises(ValueError, match="longer than"):
+        refs.suggest_ref(session, mt, client, D)
+
+
+def test_abbreviations_are_unique_and_legacy_ones_do_not_block_edits(session):
+    acme = directory.create_client(session, "Acme", "ACME")
+    with pytest.raises(ValueError, match="already uses the abbreviation"):
+        directory.create_client(session, "Other", "acme")
+    with pytest.raises(ValueError, match="already uses"):
+        other = directory.create_client(session, "Other", "OTH")
+        directory.update_client(session, other, "Other", "ACME", "")
+    acme.abbreviation = "A&B"  # saved before the rule existed
+    directory.update_client(session, acme, "Acme Ltd", "a&b", "new notes")
+    assert (acme.name, acme.abbreviation) == ("Acme Ltd", "A&B")
 
 
 def test_client_without_abbreviation_is_a_clear_error(session, parts):

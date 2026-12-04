@@ -238,7 +238,8 @@ with db() as session:
                 _fail(session, e)
     st.caption(
         f"Example: {refs.example(mt.ref_format, mt.ref_scope)}. Changing the format "
-        "does not change numbers already used or restart the running number."
+        "does not change numbers already used; the running number carries on and "
+        "skips any reference that already exists."
     )
 
     # ---- languages ----------------------------------------------------------

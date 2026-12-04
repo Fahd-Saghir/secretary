@@ -3,21 +3,13 @@ import streamlit as st
 from secretary.services import archive, sending
 from secretary.ui.common import db
 
-STATUS_LABELS = {
-    "sent": "Sent",
-    "partial": "Partly sent",
-    "uncertain": "Unknown (check BCC)",
-    "failed": "Failed",
-    "pending": "Interrupted",
-}
-
 st.title("Send log")
 st.caption("Every send attempt, newest first (the latest 200).")
 
 status = st.selectbox(
     "Show",
-    [""] + list(STATUS_LABELS),
-    format_func=lambda s: STATUS_LABELS.get(s, "All"),
+    [""] + list(sending.STATUS_LABELS),
+    format_func=lambda s: sending.STATUS_LABELS.get(s, "All"),
 )
 
 with db() as session:
@@ -35,7 +27,7 @@ with db() as session:
                 "Project": d.project.name,
                 "To": ", ".join(d.to_addresses),
                 "Subject": d.subject,
-                "Status": STATUS_LABELS.get(d.status, d.status),
+                "Status": sending.STATUS_LABELS.get(d.status, d.status),
             }
             for d in documents
         ],
@@ -46,7 +38,7 @@ with db() as session:
     labels = {d.id: f"{d.ref} - {d.subject or d.message_type.name}" for d in documents}
     chosen = st.selectbox("Details", list(labels), format_func=labels.get)
     doc = next(d for d in documents if d.id == chosen)
-    st.write(f"**Status:** {STATUS_LABELS.get(doc.status, doc.status)}")
+    st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
     if doc.status == "pending":
         st.warning(
             "This send was interrupted (the program stopped while sending). "

@@ -203,17 +203,6 @@ def set_ref_format(
     session: Session, mt: MessageType, ref_format: str, scope: str
 ) -> None:
     ref_format = refs.validate_format(ref_format, scope)
-    if ref_format:
-        clash = session.scalar(
-            select(MessageType).where(
-                MessageType.ref_format == ref_format, MessageType.id != mt.id
-            )
-        )
-        if clash:
-            raise ValueError(
-                f"'{clash.name}' already uses this format, so their reference "
-                "numbers would clash. Add {type} to tell them apart."
-            )
     mt.ref_format = ref_format
     mt.ref_scope = scope
     session.flush()

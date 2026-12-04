@@ -29,6 +29,7 @@ def upgrade() -> None:
             )
         )
 
+    op.execute("DROP TABLE IF EXISTS ref_sequence_new")  # a rerun after a failed try
     op.create_table(
         "ref_sequence_new",
         sa.Column("message_type_id", sa.Integer(), nullable=False),

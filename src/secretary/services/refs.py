@@ -14,11 +14,12 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from secretary.db.models import Client, MessageType, RefSequence
+from secretary.db.models import Client, Document, MessageType, RefSequence
+from secretary.services.archive import MAX_PART
 
 SCOPES = {
     "continuous": "One continuous sequence",
@@ -30,7 +31,7 @@ DEFAULT_FORMAT = "{type}-{seq:4}"
 _TOKEN_RE = re.compile(r"\{(\w+)(?::(\d+))?\}")
 _TOKENS = {"client", "type", "yyyy", "yy", "mm", "dd", "seq"}
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*{}\x00-\x1f]')  # would break file names
-_ABBREVIATION_RE = re.compile(r"^[\w-]+$")
+ABBREVIATION_RE = re.compile(r"^[\w-]+$")
 MAX_WIDTH = 10
 
 
@@ -76,7 +77,7 @@ def _scope_key(message_type: MessageType, client: Client, date: dt.date) -> str:
 def _render(
     ref_format: str, message_type: MessageType, client: Client, date: dt.date, seq: int
 ) -> str:
-    if "{client}" in ref_format and not _ABBREVIATION_RE.match(client.abbreviation):
+    if "{client}" in ref_format and not ABBREVIATION_RE.match(client.abbreviation):
         raise ValueError(
             f"Client '{client.name}' needs a short abbreviation (letters, digits, "
             "- or _) for this reference format. Set it under Clients and contacts."
@@ -96,7 +97,12 @@ def _render(
             return str(seq).zfill(int(width or 1))
         return values[name]
 
-    return _TOKEN_RE.sub(token, ref_format)
+    ref = _TOKEN_RE.sub(token, ref_format)
+    if len(ref) > MAX_PART:  # archive file names are cut at this length
+        raise ValueError(
+            f"The reference {ref} would be longer than {MAX_PART} characters."
+        )
+    return ref
 
 
 def example(ref_format: str, scope: str) -> str:
@@ -111,40 +117,63 @@ def _format_of(message_type: MessageType) -> str:
     return message_type.ref_format or DEFAULT_FORMAT
 
 
+def _taken(session: Session, ref: str) -> bool:
+    """Refs must be unique ignoring case, because Windows file names are."""
+    return (
+        session.scalar(
+            select(Document.id).where(func.lower(Document.ref) == ref.lower())
+        )
+        is not None
+    )
+
+
+MAX_SKIPS = 10_000
+
+
 def suggest_ref(
     session: Session, message_type: MessageType, client: Client, date: dt.date
 ) -> str:
     """The ref the next send would get. Nothing is reserved."""
-    last = session.scalar(
-        select(RefSequence.last_value).where(
-            RefSequence.message_type_id == message_type.id,
-            RefSequence.scope_key == _scope_key(message_type, client, date),
+    last = (
+        session.scalar(
+            select(RefSequence.last_value).where(
+                RefSequence.message_type_id == message_type.id,
+                RefSequence.scope_key == _scope_key(message_type, client, date),
+            )
         )
+        or 0
     )
-    return _render(
-        _format_of(message_type), message_type, client, date, (last or 0) + 1
-    )
+    for sequence in range(last + 1, last + 1 + MAX_SKIPS):
+        ref = _render(_format_of(message_type), message_type, client, date, sequence)
+        if not _taken(session, ref):
+            return ref
+    raise ValueError("No free reference number was found; check the reference format.")
 
 
 def reserve_ref(
     session: Session, message_type: MessageType, client: Client, date: dt.date
 ) -> str:
-    """Take the next ref. A single UPDATE, so two callers never get the same one.
-    The caller must commit; a reserved ref is never handed out again."""
+    """Take the next free ref. Each number is taken with a single UPDATE, so two
+    callers never get the same one, and a number whose ref already exists (after
+    a format or scope change, or a shared abbreviation) is skipped. The caller
+    must commit; a reserved ref is never handed out again."""
     key = _scope_key(message_type, client, date)
-    where = (
-        RefSequence.message_type_id == message_type.id,
-        RefSequence.scope_key == key,
-    )
     session.execute(
         insert(RefSequence)
         .values(message_type_id=message_type.id, scope_key=key, last_value=0)
         .on_conflict_do_nothing()
     )
-    sequence = session.execute(
-        update(RefSequence)
-        .where(*where)
-        .values(last_value=RefSequence.last_value + 1)
-        .returning(RefSequence.last_value)
-    ).scalar_one()
-    return _render(_format_of(message_type), message_type, client, date, sequence)
+    for _ in range(MAX_SKIPS):
+        sequence = session.execute(
+            update(RefSequence)
+            .where(
+                RefSequence.message_type_id == message_type.id,
+                RefSequence.scope_key == key,
+            )
+            .values(last_value=RefSequence.last_value + 1)
+            .returning(RefSequence.last_value)
+        ).scalar_one()
+        ref = _render(_format_of(message_type), message_type, client, date, sequence)
+        if not _taken(session, ref):
+            return ref
+    raise ValueError("No free reference number was found; check the reference format.")
