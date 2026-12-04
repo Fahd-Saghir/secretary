@@ -3,7 +3,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from secretary.services import custom_fields, documents
+from secretary.services import custom_fields, documents, refs
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, show_flash
 
@@ -210,6 +210,36 @@ with db() as session:
                 _fail(session, e)
     if not number_keys:
         st.caption("Add a Number field above to use as the invoice amount.")
+
+    # ---- reference number --------------------------------------------------
+    st.subheader("Reference number")
+    st.caption(
+        "Fixed text plus tokens: `{client}` client abbreviation, `{type}` type number, "
+        "`{yyyy}` `{yy}` `{mm}` `{dd}` date parts, `{seq}` or `{seq:4}` the running "
+        "number (zero-padded). Leave empty for the default."
+    )
+    with st.form(f"ref_{mt.id}"):
+        r_format = st.text_input(
+            "Format", value=mt.ref_format, placeholder="e.g. {client}-{yyyy}-{seq:3}"
+        )
+        r_scope = st.selectbox(
+            "Numbering",
+            list(refs.SCOPES),
+            index=list(refs.SCOPES).index(mt.ref_scope),
+            format_func=refs.SCOPES.get,
+        )
+        if st.form_submit_button("Save reference format"):
+            try:
+                mts.set_ref_format(session, mt, r_format, r_scope)
+                session.commit()
+                flash("success", "Reference format saved.")
+                st.rerun()
+            except ValueError as e:
+                _fail(session, e)
+    st.caption(
+        f"Example: {refs.example(mt.ref_format, mt.ref_scope)}. Changing the format "
+        "does not change numbers already used or restart the running number."
+    )
 
     # ---- languages ----------------------------------------------------------
     st.subheader("Templates and email text")

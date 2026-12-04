@@ -96,6 +96,9 @@ class MessageType(Base):
     amount_field_key: Mapped[str] = mapped_column(String(50), default="")
     due_date_field_key: Mapped[str] = mapped_column(String(50), default="")
     default_cc: Mapped[str] = mapped_column(Text, default="")
+    # Reference number format, e.g. "{client}-{yyyy}-{seq:3}"; empty = default.
+    ref_format: Mapped[str] = mapped_column(String(200), default="")
+    ref_scope: Mapped[str] = mapped_column(String(20), default="continuous")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
@@ -125,13 +128,15 @@ class MessageTemplate(Base):
 
 
 class RefSequence(Base):
-    """Last sequence number handed out for a message type."""
+    """Last sequence number handed out for a message type. `scope_key` is
+    "" (continuous), the year, or the client id, depending on the type's scope."""
 
     __tablename__ = "ref_sequence"
 
     message_type_id: Mapped[int] = mapped_column(
         ForeignKey("message_type.id"), primary_key=True
     )
+    scope_key: Mapped[str] = mapped_column(String(20), primary_key=True, default="")
     last_value: Mapped[int] = mapped_column(default=0)
 
 
@@ -172,6 +177,23 @@ class Document(Base):
     message_type: Mapped[MessageType] = relationship()
     client: Mapped[Client] = relationship()
     project: Mapped[Project] = relationship()
+
+
+class Invoice(Base):
+    """Created when a message type flagged as an invoice is sent. Whether it is
+    outstanding, overdue or paid is worked out from the dates, not stored."""
+
+    __tablename__ = "invoice"
+    __table_args__ = (Index("ix_invoice_open", "paid_date", "due_date"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"), unique=True)
+    amount: Mapped[str] = mapped_column(String(40))  # exact decimal text
+    due_date: Mapped[dt.date | None] = mapped_column(default=None)
+    paid_date: Mapped[dt.date | None] = mapped_column(default=None)
+    created_at: Mapped[dt.datetime] = mapped_column(default=_now)
+
+    document: Mapped[Document] = relationship()
 
 
 class Setting(Base):

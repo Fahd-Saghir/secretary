@@ -106,7 +106,9 @@ def test_refs_increase_per_send_and_are_unique(session, setup):
     first = sending.send(session, draft)
     second = sending.send(session, draft, allow_duplicate=True)
     assert (first.ref, second.ref) == ("01-0001", "01-0002")
-    assert refs.suggest_ref(session, draft.message_type) == "01-0003"
+    assert (
+        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0003"
+    )
 
 
 def test_arabic_message_is_sent_as_rtl_html(session, setup):
@@ -126,7 +128,9 @@ def test_invalid_draft_does_not_burn_a_ref(session, setup):
     with pytest.raises(ValueError, match="required"):
         sending.send(session, draft)
     assert session.scalar(select(func.count()).select_from(Document)) == 0
-    assert refs.suggest_ref(session, draft.message_type) == "01-0001"
+    assert (
+        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
+    )
 
 
 def test_missing_password_and_missing_word_fail_before_a_ref_is_used(
@@ -264,18 +268,10 @@ def test_preview_does_not_reserve_or_log(session, setup, tmp_path):
     rendered, files = sending.preview(session, draft, tmp_path / "p")
     assert rendered.context["ref"] == "01-0001"
     assert files.docx_path.exists() and files.pdf_path.exists()
-    assert refs.suggest_ref(session, draft.message_type) == "01-0001"
+    assert (
+        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
+    )
     assert session.scalar(select(func.count()).select_from(Document)) == 0
-
-
-def test_reserve_ref_is_sequential(session):
-    mt = mts.create_message_type(session, "A", "other", "free", "en")
-    assert refs.suggest_ref(session, mt) == refs.suggest_ref(session, mt)
-    assert [refs.reserve_ref(session, mt) for _ in range(3)] == [
-        "01-0001",
-        "01-0002",
-        "01-0003",
-    ]
 
 
 @pytest.mark.parametrize(
@@ -377,4 +373,69 @@ def test_word_fill_errors_are_found_before_a_ref_is_used(session, setup, monkeyp
     monkeypatch.setattr(documents, "render_docx", broken)
     with pytest.raises(documents.RenderError, match="boom"):
         sending.send(session, draft)
-    assert refs.suggest_ref(session, draft.message_type) == "01-0001"
+    assert (
+        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
+    )
+
+
+def _invoice_type(session, draft):
+    mt = draft.message_type
+    mts.add_field(session, mt, "Amount", "number")
+    mts.add_field(session, mt, "Due", "date")
+    mts.set_invoice_tracking(session, mt, True, "amount", "due")
+    draft.params = {
+        "work_description": "x",
+        "amount": "1,250.50",
+        "due": dt.date(2027, 1, 15),
+    }
+
+
+def test_sending_an_invoice_creates_the_invoice_record(session, setup):
+    from secretary.db.models import Invoice
+
+    _, draft = setup
+    _invoice_type(session, draft)
+    doc = sending.send(session, draft)
+    invoice = session.scalars(select(Invoice)).one()
+    assert invoice.document_id == doc.id
+    assert (invoice.amount, invoice.due_date) == ("1250.50", dt.date(2027, 1, 15))
+    assert invoice.paid_date is None
+
+
+def test_failed_send_creates_no_invoice(session, setup, monkeypatch):
+    from secretary.db.models import Invoice
+
+    _, draft = setup
+    _invoice_type(session, draft)
+    monkeypatch.setattr(smtp, "get_password", lambda login: "wrong")
+    assert sending.send(session, draft).status == "failed"
+    assert session.scalar(select(func.count()).select_from(Invoice)) == 0
+
+
+@pytest.mark.parametrize("amount, message", [("0", "more than zero"), ("-5", "more")])
+def test_invoice_needs_a_positive_amount_before_a_ref_is_used(
+    session, setup, amount, message
+):
+    _, draft = setup
+    _invoice_type(session, draft)
+    draft.params["amount"] = amount
+    with pytest.raises(ValueError, match=message):
+        sending.send(session, draft)
+    assert (
+        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
+    )
+
+
+def test_non_invoice_types_create_no_invoice(session, setup):
+    from secretary.db.models import Invoice
+
+    _, draft = setup
+    sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Invoice)) == 0
+
+
+def test_configured_ref_format_is_used_for_sending(session, setup):
+    _, draft = setup
+    draft.client.abbreviation = "ACME"
+    mts.set_ref_format(session, draft.message_type, "{client}-{yyyy}-{seq:3}", "yearly")
+    assert sending.send(session, draft).ref == "ACME-2026-001"

@@ -12,6 +12,7 @@ PAGES = Path(secretary.ui.__file__).parent / "pages"
 NAMES = [
     "send",
     "send_log",
+    "invoices",
     "clients",
     "projects",
     "project_fields",

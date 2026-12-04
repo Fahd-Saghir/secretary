@@ -17,6 +17,7 @@ from secretary.services import custom_fields
 
 # No commas, semicolons, brackets or quotes: they would split an address list.
 _PART = r"[^@\s,;<>()\[\]\"]+"
+_ABBREVIATION_RE = re.compile(r"^[\w-]+$")  # also used in file names
 _EMAIL_RE = re.compile(rf"^{_PART}@{_PART}\.{_PART}$")
 PROJECT_STATUSES = ("active", "closed")
 
@@ -39,6 +40,13 @@ def _limited(value: str, label: str, max_len: int) -> str:
     # SQLite does not enforce column lengths, so enforce them here.
     if len(value) > max_len:
         raise ValueError(f"{label} must be at most {max_len} characters.")
+    return value
+
+
+def _abbreviation(value: str) -> str:
+    value = _limited(value.strip().upper(), "Abbreviation", ABBREVIATION_MAX)
+    if value and not _ABBREVIATION_RE.match(value):
+        raise ValueError("The abbreviation may use only letters, digits, - and _.")
     return value
 
 
@@ -90,9 +98,7 @@ def create_client(
     session: Session, name: str, abbreviation: str = "", notes: str = ""
 ) -> Client:
     name = _required(name, "Client name")
-    abbreviation = _limited(
-        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
-    )
+    abbreviation = _abbreviation(abbreviation)
     if find_duplicate(session, Client.name, name):
         raise ValueError(_clash_message(name))
     client = Client(name=name, abbreviation=abbreviation, notes=notes)
@@ -105,9 +111,7 @@ def update_client(
     session: Session, client: Client, name: str, abbreviation: str, notes: str
 ) -> Client:
     name = _required(name, "Client name")
-    abbreviation = _limited(
-        abbreviation.strip().upper(), "Abbreviation", ABBREVIATION_MAX
-    )
+    abbreviation = _abbreviation(abbreviation)
     if find_duplicate(session, Client.name, name, exclude_id=client.id):
         raise ValueError(_clash_message(name))
     client.name = name

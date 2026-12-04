@@ -49,6 +49,8 @@ def app_data(tmp_path, monkeypatch, smtp_server):
         mt = mts.create_message_type(s, "NOC", "noc", "editable", "en")
         mts.add_field(s, mt, "Work Description", "long_text", required=True)
         mts.add_field(s, mt, "Valid Until", "date")
+        mts.add_field(s, mt, "Amount", "number")
+        mts.set_invoice_tracking(s, mt, True, "amount")
         template = mt.templates[0]
         mts.store_template_file(
             s, template, (SAMPLES / "sample_noc_en.docx").read_bytes()
@@ -70,6 +72,7 @@ def _send_once(handler):
     assert any("required" in i.value for i in at.info)  # work description empty
 
     at.text_area(key="p0_1_work_description").input("Cabling and testing")
+    at.text_input(key="p0_1_amount").input("1,500")
     at.run()
     assert not at.exception
     body = next(t for t in at.text_area if t.label == "Email text")
@@ -97,3 +100,17 @@ def test_send_log_shows_the_sent_message(app_data):
     at = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
     assert not at.exception
     assert at.dataframe[0].value.iloc[0]["Ref"] == "01-0001"
+
+
+def test_invoice_dashboard_and_marking_paid(app_data):
+    handler, _ = app_data
+    _send_once(handler)
+    at = AppTest.from_file(str(PAGES / "invoices.py"), default_timeout=30).run()
+    assert not at.exception
+    assert at.dataframe[0].value.iloc[0]["Amount"] == "1,500.00"
+    assert at.metric[0].value == "1,500.00"  # outstanding
+
+    next(b for b in at.button if b.label == "Mark as paid").click().run()
+    assert not at.exception and not at.error
+    assert any("marked as paid" in s.value for s in at.success)
+    assert at.metric[0].value == "0.00"
