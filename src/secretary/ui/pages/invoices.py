@@ -56,18 +56,10 @@ with db() as session:
         today,
     )
     m1, m2 = st.columns(2)
-    m1.metric(
-        "Outstanding",
-        money(totals["outstanding"]),
-        f"{totals['outstanding_count']} invoices",
-        delta_color="off",
-    )
-    m2.metric(
-        "Overdue",
-        money(totals["overdue"]),
-        f"{totals['overdue_count']} invoices",
-        delta_color="off",
-    )
+    m1.metric("Outstanding", money(totals["outstanding"]))
+    m1.caption(f"{totals['outstanding_count']} invoices")
+    m2.metric("Overdue", money(totals["overdue"]))
+    m2.caption(f"{totals['overdue_count']} invoices")
 
     rows = invoices.list_invoices(
         session, today, state=state, limit=TABLE_LIMIT + 1, **scope

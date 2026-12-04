@@ -11,7 +11,7 @@ Early development.
 - M2 message types and documents: message types with custom fields, English/Arabic Word templates, email text, test render to Word and PDF: done
 - M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
 - M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
-- Next: timelines, backup and polish (M5)
+- M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Send page: done
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
@@ -32,6 +32,13 @@ Open **Send** (the first page). Choose the client, project, recipients and messa
 Reference numbers: under **Message types**, each type has a format made of fixed text and tokens (`{client}`, `{type}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}`, `{seq:4}`) and a choice of one continuous sequence, a yearly restart, or one sequence per client. Until a format is set, `<type number>-<sequence>` (for example `01-0004`) is used. The `{client}` token uses the client's abbreviation, which must be filled in.
 
 **Invoices** lists every sent invoice-type message with outstanding and overdue totals. Mark one as paid when the money arrives.
+
+**Timeline** shows everything sent to one client, or to one project, newest first, with filters for message type, status and dates. Open a row to see the full email, recipients and the saved files.
+
+## Backup
+Under **Settings > Backup**, choose a folder on another drive or a USB stick and press **Back up now**. Each backup is a new dated folder holding the database, the archive of sent documents and the templates; old backups are never deleted. The Send page reminds you when no backup exists or the last one is older than 14 days.
+
+To restore: close the app, then copy secretary.db, rchive and 	emplates from the backup folder into the data folder (replacing what is there).
 
 ## First-time setup
 1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save.

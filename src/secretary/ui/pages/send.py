@@ -4,7 +4,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from secretary.services import directory, sending, smtp
+from secretary.services import backup, custom_fields, directory, sending, smtp
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, render_custom_field, show_flash
 
@@ -19,6 +19,9 @@ def _split_addresses(text: str) -> list[str]:
 
 
 with db() as session:
+    if message := backup.warning(session):
+        st.caption(f"⚠️ {message}")
+
     # ---- who -----------------------------------------------------------------
     clients = directory.list_clients(session)
     if not clients:
@@ -31,6 +34,51 @@ with db() as session:
         if c.id
         == st.selectbox("Client", list(client_names), format_func=client_names.get)
     )
+
+    # ---- add a contact or project without leaving this screen ---------------
+    with st.expander("Add a contact or project for this client"):
+        contact_tab, project_tab = st.tabs(["New contact", "New project"])
+        with contact_tab, st.form(f"quick_contact_{client.id}", clear_on_submit=True):
+            c_name = st.text_input("Name")
+            c_email = st.text_input("Email")
+            c_role = st.text_input("Role (optional)")
+            c_language = st.selectbox(
+                "Preferred language (optional)",
+                [""] + list(mts.LANGUAGES),
+                format_func=lambda k: mts.LANGUAGES.get(k, "(none)"),
+            )
+            if st.form_submit_button("Add contact"):
+                try:
+                    new = directory.create_contact(
+                        session, client, c_name, c_email, c_role, c_language
+                    )
+                    session.commit()
+                    key = f"send_contacts_{client.id}"
+                    st.session_state[key] = [*st.session_state.get(key, []), new.id]
+                    flash("success", f"Contact {new.name} added and selected.")
+                    st.rerun()
+                except ValueError as e:
+                    session.rollback()
+                    st.error(str(e))
+        with project_tab, st.form(f"quick_project_{client.id}", clear_on_submit=True):
+            p_name = st.text_input("Project name")
+            p_code = st.text_input("Code (optional)")
+            p_values = {
+                d.key: render_custom_field(d, key=f"quick_{client.id}")
+                for d in custom_fields.list_definitions(session, "project")
+            }
+            if st.form_submit_button("Add project"):
+                try:
+                    new = directory.create_project(
+                        session, client, p_name, p_code, "", p_values
+                    )
+                    session.commit()
+                    st.session_state[f"send_project_{client.id}"] = new.id
+                    flash("success", f"Project {new.name} added and selected.")
+                    st.rerun()
+                except ValueError as e:
+                    session.rollback()
+                    st.error(str(e))
 
     projects = directory.list_projects(session, client)
     contacts = directory.list_contacts(session, client)

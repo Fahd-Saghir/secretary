@@ -11,6 +11,7 @@ import secretary.ui
 PAGES = Path(secretary.ui.__file__).parent / "pages"
 NAMES = [
     "send",
+    "timeline",
     "send_log",
     "invoices",
     "clients",
