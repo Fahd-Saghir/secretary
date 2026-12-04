@@ -9,7 +9,8 @@ Early development.
 - M0 project setup: done
 - M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
 - M2 message types and documents: message types with custom fields, English/Arabic Word templates, email text, test render to Word and PDF: done
-- Next: the send flow (M3)
+- M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
+- Next: reference number format and invoice tracking (M4)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
@@ -23,6 +24,11 @@ uv sync
 uv run secretary
 ```
 Or double-click `launch.bat`. The app opens in your browser.
+
+## Sending
+Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
+
+Reference numbers are a placeholder (`<message type id>-<sequence>`) until the real format is known.
 
 ## First-time setup
 1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save.
