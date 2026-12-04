@@ -1,4 +1,6 @@
 import datetime as dt
+import email
+import email.policy
 import smtplib
 from pathlib import Path
 
@@ -113,9 +115,13 @@ def test_arabic_message_is_sent_as_rtl_html(session, setup):
     draft.body = "مرحبا <b>\nسطر ثان"
     doc = sending.send(session, draft)
     assert doc.status == "sent"
-    raw = handler.envelopes[0].content.decode("utf-8", errors="replace")
-    assert 'dir="rtl"' in raw or 'dir=3D"rtl"' in raw
-    assert "&lt;b&gt;" in raw  # user text is escaped in the HTML part
+    parsed = email.message_from_bytes(
+        handler.envelopes[0].content, policy=email.policy.default
+    )
+    assert 'dir="rtl"' in parsed.get_body(("html",)).get_content()
+    text = parsed.get_body(("plain",)).get_content()
+    assert "المحترم" in text  # the Arabic cover note, not the letter text
+    assert "سطر ثان" not in text  # the letter text stays in the PDF only
 
 
 def test_invalid_draft_does_not_burn_a_ref(session, setup):
@@ -205,7 +211,9 @@ def test_edited_text_is_what_gets_sent_and_logged(session, setup):
     draft.body = "Custom words"
     doc = sending.send(session, draft)
     assert doc.body == "Custom words"
-    assert "Custom words" in handler.envelopes[0].content.decode("utf-8", "replace")
+    raw = handler.envelopes[0].content.decode("utf-8", "replace")
+    assert "Custom words" not in raw  # the email is only a short cover note
+    assert f"letter {doc.ref}" in raw
     assert "Custom words" in _letter_text(doc)
 
 
