@@ -52,8 +52,11 @@ def _backup_before_upgrade(engine: Engine) -> None:
     with engine.connect() as connection:
         current = MigrationContext.configure(connection).get_current_revision()
     head = ScriptDirectory.from_config(alembic_config(None)).get_current_head()
-    if current is not None and current != head:
-        shutil.copy2(path, f"{path}.before-{head}.bak")
+    backup = Path(f"{path}.before-{head}.bak")
+    # Never overwrite an earlier backup: after a failed attempt the database
+    # may already be damaged, and the first copy is the good one.
+    if current is not None and current != head and not backup.exists():
+        shutil.copy2(path, backup)
 
 
 def init_db(engine: Engine) -> None:

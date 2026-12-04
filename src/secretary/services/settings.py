@@ -53,7 +53,9 @@ def load_smtp(session: Session) -> SmtpSettings:
         if value == "":
             continue
         if f.type in (int, "int"):
-            if not value.isdigit():  # damaged value: fall back to the default
+            if not (
+                value.isascii() and value.isdigit()
+            ):  # damaged value: fall back to the default
                 continue
             value = int(value)
         setattr(settings, f.name, value)

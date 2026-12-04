@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -174,13 +175,20 @@ def store_template_file(
     target.parent.mkdir(parents=True, exist_ok=True)
     # Check the new file under a temporary name, so a bad upload can never
     # damage the template that already works.
-    staged = target.with_name(target.name + ".new")
-    staged.write_bytes(content)
+    handle, staged_name = tempfile.mkstemp(dir=target.parent, suffix=".new")
+    staged = Path(staged_name)
     try:
+        with os.fdopen(handle, "wb") as f:
+            f.write(content)
         variables = documents.docx_variables(staged)
         template.template_file = relative
         session.flush()
-        os.replace(staged, target)
+        try:
+            os.replace(staged, target)
+        except OSError:  # e.g. the file is open in Word or locked by antivirus
+            raise ValueError(
+                "The template file is in use. Close it in Word and try again."
+            ) from None
     finally:
         staged.unlink(missing_ok=True)
     return variables

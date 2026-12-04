@@ -98,7 +98,9 @@ def create_definition(
         "message_type": RESERVED_KEYS,
         "project": PROJECT_RESERVED_KEYS,
     }[scope]
-    if key in reserved or key in TEMPLATE_KEYWORDS:
+    # Only message-type fields are used as bare names ({{ key }}); project
+    # fields are reached as project.<key>, where keywords are harmless.
+    if key in reserved or (scope == "message_type" and key in TEMPLATE_KEYWORDS):
         raise ValueError(
             f"'{key}' is filled in by the program; choose a different label or key."
         )

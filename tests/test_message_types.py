@@ -226,3 +226,15 @@ def test_sample_subject_is_one_line(session, tmp_path):
     mts.update_template_texts(session, en, "NOC {{ work_description }}", "Body")
     result = mts.render_sample(session, mt, en, tmp_path / "out")
     assert "\n" not in result.subject
+
+
+def test_locked_template_file_gives_friendly_error(session, monkeypatch):
+    mt = _noc(session)
+    good = (SAMPLES / "sample_noc_en.docx").read_bytes()
+
+    def locked(*_):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(mts.os, "replace", locked)
+    with pytest.raises(ValueError, match="in use"):
+        mts.store_template_file(session, mt.templates[0], good)

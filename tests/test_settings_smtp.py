@@ -133,14 +133,16 @@ def test_wrong_password_raises(monkeypatch, smtp_server):
 
 
 def test_partly_refused_recipients_raise(monkeypatch, smtp_server):
-    _, port = smtp_server
+    handler, port = smtp_server
     monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
     settings = _settings(port)
     msg = smtp.build_message(
         settings, to=["client@x.com", "bad@x.com"], subject="s", body="b"
     )
-    with pytest.raises(smtp.SmtpSendError, match="bad@x.com"):
+    with pytest.raises(smtp.SmtpSendError, match="bad@x.com") as info:
         smtp.send_message(settings, msg)
+    assert info.value.refused == ["bad@x.com"]
+    assert handler.envelopes  # the good recipients were still delivered
 
 
 def test_display_name_with_comma_is_one_recipient(monkeypatch, smtp_server):

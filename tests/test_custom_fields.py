@@ -81,9 +81,11 @@ def test_arabic_label_gets_a_generated_key(session):
 
 
 @pytest.mark.parametrize("key", ["none", "true", "if", "loop"])
-def test_template_keywords_rejected_as_keys(session, key):
+def test_template_keywords_rejected_as_message_field_keys(session, key):
     with pytest.raises(ValueError, match="filled in by the program"):
-        cf.create_definition(session, "project", key.title(), "text")
+        cf.create_definition(session, "message_type", key.title(), "text", owner_id=1)
+    # harmless on projects, where fields are reached as project.<key>
+    cf.create_definition(session, "project", key.title(), "text")
 
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "1e400", "1,5", "1_000", "--1"])

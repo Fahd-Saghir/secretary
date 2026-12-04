@@ -151,3 +151,18 @@ def test_deleting_a_client_with_children_is_refused(session):
     with pytest.raises(IntegrityError):
         session.flush()
     session.rollback()
+
+
+def test_latin_accents_are_distinct_but_arabic_marks_ignored(session):
+    directory.create_client(session, "Cafe")
+    directory.create_client(session, "Café")  # a different company
+
+
+def test_name_of_only_marks_is_rejected(session):
+    with pytest.raises(ValueError, match="required"):
+        directory.create_client(session, "ـ")
+
+
+@pytest.mark.parametrize("bad", ["a,b@x.com", "<a@x.com>", "a;b@x.com", "a@x.c,om"])
+def test_emails_that_break_address_lists_are_invalid(bad):
+    assert not directory.valid_email(bad)

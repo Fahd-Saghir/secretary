@@ -2,7 +2,7 @@ from alembic import command
 from sqlalchemy import text
 
 from secretary.db import make_engine
-from secretary.db.session import alembic_config, init_db
+from secretary.db.session import _backup_before_upgrade, alembic_config, init_db
 
 
 def test_upgrade_0002_keeps_existing_project_fields(tmp_path):
@@ -45,5 +45,13 @@ def test_init_db_backs_up_an_old_database_but_not_a_new_one(tmp_path):
     with old.begin() as conn:
         command.upgrade(alembic_config(conn), "0001")
     init_db(old)
-    assert len(list(tmp_path.glob("old.db.before-*.bak"))) == 1
+    (backup,) = tmp_path.glob("old.db.before-*.bak")
+
+    # A second attempt (e.g. after a failed migration) must keep the first copy.
+    backup.write_bytes(b"first backup")
+    with old.begin() as conn:
+        command.stamp(alembic_config(conn), "0001")
+    _backup_before_upgrade(old)
+    assert backup.read_bytes() == b"first backup"
+
     old.dispose()

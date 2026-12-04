@@ -15,8 +15,13 @@ from sqlalchemy.orm import Session
 from secretary.db.models import Client, Contact, Project
 from secretary.services import custom_fields
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# No commas, semicolons, brackets or quotes: they would split an address list.
+_PART = r"[^@\s,;<>()\[\]\"]+"
+_EMAIL_RE = re.compile(rf"^{_PART}@{_PART}\.{_PART}$")
 PROJECT_STATUSES = ("active", "closed")
+
+# Arabic tatweel and vowel marks: they do not change which word it is.
+_IGNORED_MARKS = frozenset(["ـ", "ٰ", *map(chr, range(0x064B, 0x0660))])
 
 NAME_MAX = 200
 CODE_MAX = 50
@@ -25,7 +30,7 @@ ABBREVIATION_MAX = 20
 
 def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
     value = (value or "").strip()
-    if not value:
+    if not same_key(value):  # empty, or only invisible marks
         raise ValueError(f"{label} is required.")
     return _limited(value, label, max_len)
 
@@ -45,7 +50,7 @@ def same_key(text: str) -> str:
     """Comparison key for duplicate checks: ignores case, Unicode form,
     Arabic diacritics and tatweel."""
     text = unicodedata.normalize("NFKC", text).casefold()
-    return "".join(c for c in text if c != "ـ" and unicodedata.category(c) != "Mn")
+    return "".join(c for c in text if c not in _IGNORED_MARKS)
 
 
 def find_duplicate(
