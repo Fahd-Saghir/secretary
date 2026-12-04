@@ -58,6 +58,9 @@ def test_projects_unique_per_client(session):
 
 
 def test_project_update_and_status(session):
+    from secretary.services import custom_fields
+
+    custom_fields.create_definition(session, "project", "X", "number")
     client = directory.create_client(session, "A")
     project = directory.create_project(
         session, client, "Tower", custom_values={"x": "1"}
@@ -72,3 +75,79 @@ def test_project_update_and_status(session):
     )
     with pytest.raises(ValueError, match="Status"):
         directory.update_project(session, project, "T", "", "", "weird", {})
+
+
+def test_duplicate_names_ignore_unicode_form_and_arabic_marks(session):
+    directory.create_client(session, "École")
+    with pytest.raises(ValueError, match="already exists"):
+        directory.create_client(session, "école")
+    directory.create_client(session, "شركة")
+    with pytest.raises(ValueError, match="already exists"):
+        directory.create_client(session, "شـركَة")  # tatweel and a vowel mark
+
+
+def test_archived_name_still_blocks_and_says_so(session):
+    c = directory.create_client(session, "Acme")
+    directory.set_archived(session, c, True)
+    with pytest.raises(ValueError, match="may be archived"):
+        directory.create_client(session, "acme")
+
+
+def test_database_clash_becomes_friendly_error(session):
+    from secretary.db.models import Client
+
+    directory.create_client(session, "Acme")
+    session.add(Client(name="Acme"))  # bypasses the service check (a race)
+    with pytest.raises(ValueError, match="already exists"):
+        directory._flush(session, "already exists")
+    session.rollback()
+
+
+def test_cannot_add_under_or_restore_into_archived_client(session):
+    c = directory.create_client(session, "Acme")
+    p = directory.create_project(session, c, "Site")
+    directory.set_archived(session, c, True)
+    with pytest.raises(ValueError, match="archived"):
+        directory.create_contact(session, c, "A", "a@x.com")
+    with pytest.raises(ValueError, match="archived"):
+        directory.create_project(session, c, "Other")
+    directory.set_archived(session, p, True)
+    with pytest.raises(ValueError, match="Restore it first"):
+        directory.set_archived(session, p, False)
+
+
+def test_project_custom_values_are_validated_in_the_service(session):
+    from secretary.services import custom_fields
+
+    custom_fields.create_definition(session, "project", "PO", "number", required=True)
+    c = directory.create_client(session, "Acme")
+    with pytest.raises(ValueError, match="must be a number"):
+        directory.create_project(session, c, "A", custom_values={"po": "abc"})
+    with pytest.raises(ValueError, match="required"):
+        directory.create_project(session, c, "B")
+    p = directory.create_project(session, c, "C", custom_values={"po": "12", "junk": 1})
+    assert p.custom_values == {"po": "12"}
+
+
+def test_length_limits_enforced(session):
+    with pytest.raises(ValueError, match="at most"):
+        directory.create_client(session, "x" * 201)
+
+
+def test_failed_contact_update_leaves_object_untouched(session):
+    c = directory.create_client(session, "Acme")
+    k = directory.create_contact(session, c, "Ann", "ann@x.com")
+    with pytest.raises(ValueError):
+        directory.update_contact(session, k, "New Name", "bad", "", "")
+    assert k.name == "Ann"
+
+
+def test_deleting_a_client_with_children_is_refused(session):
+    from sqlalchemy.exc import IntegrityError
+
+    c = directory.create_client(session, "Acme")
+    directory.create_project(session, c, "Site")
+    session.delete(c)
+    with pytest.raises(IntegrityError):
+        session.flush()
+    session.rollback()

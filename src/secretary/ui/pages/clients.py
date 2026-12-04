@@ -12,7 +12,7 @@ show_flash()
 with st.expander("Add a client"), st.form("add_client", clear_on_submit=True):
     name = st.text_input("Company name")
     abbreviation = st.text_input(
-        "Abbreviation", help="Short code used in reference numbers, e.g. ACME"
+        "Abbreviation", help="Optional short code for the client, e.g. ACME"
     )
     notes = st.text_area("Notes")
     if st.form_submit_button("Add client"):

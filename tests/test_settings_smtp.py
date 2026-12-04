@@ -18,6 +18,12 @@ class _Capture:
     def __init__(self):
         self.envelopes = []
 
+    async def handle_RCPT(self, server, session, envelope, address, rcpt_options):
+        if address.startswith("bad@"):
+            return "550 no such user"
+        envelope.rcpt_tos.append(address)
+        return "250 OK"
+
     async def handle_DATA(self, server, session, envelope):
         self.envelopes.append(envelope)
         return "250 OK"
@@ -72,6 +78,7 @@ def test_settings_roundtrip(session):
         ({"port": 0}, "Port"),
         ({"security": "weird"}, "Security"),
         ({"sender_address": "nope"}, "sender"),
+        ({"bcc_address": "nope"}, "BCC"),
     ],
 )
 def test_settings_validation(change, message):
@@ -100,19 +107,19 @@ def test_send_with_bcc_and_arabic(monkeypatch, smtp_server):
         to=["client@x.com"],
         subject="إشعار عدم ممانعة",
         body="مرحبا",
-        cc=["cc@x.com"],
+        cc=["cc@x.com", "client@x.com"],
         html="<p>مرحبا</p>",
         rtl=True,
     )
-    smtp.send_message(settings, msg, bcc=["extra@x.com"])
+    smtp.send_message(settings, msg)
 
     (envelope,) = handler.envelopes
     assert set(envelope.rcpt_tos) == {
         "client@x.com",
         "cc@x.com",
-        "extra@x.com",
         "archive@test.com",
     }
+    assert len(envelope.rcpt_tos) == 3  # duplicate address sent once
     raw = envelope.content.decode("utf-8", errors="replace")
     assert "archive@test.com" not in raw.split("\r\n\r\n")[0]  # BCC not in headers
     assert 'dir="rtl"' in raw or 'dir=3D"rtl"' in raw
@@ -123,3 +130,45 @@ def test_wrong_password_raises(monkeypatch, smtp_server):
     monkeypatch.setattr(smtp, "get_password", lambda login: "wrong")
     with pytest.raises(Exception, match="535|authentication"):
         smtp.send_test_email(_settings(port), "x@y.com")
+
+
+def test_partly_refused_recipients_raise(monkeypatch, smtp_server):
+    _, port = smtp_server
+    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
+    settings = _settings(port)
+    msg = smtp.build_message(
+        settings, to=["client@x.com", "bad@x.com"], subject="s", body="b"
+    )
+    with pytest.raises(smtp.SmtpSendError, match="bad@x.com"):
+        smtp.send_message(settings, msg)
+
+
+def test_display_name_with_comma_is_one_recipient(monkeypatch, smtp_server):
+    handler, port = smtp_server
+    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
+    settings = _settings(port)
+    msg = smtp.build_message(
+        settings, to=['"Smith, John" <j@x.com>'], subject="s", body="b"
+    )
+    smtp.send_message(settings, msg)
+    assert set(handler.envelopes[0].rcpt_tos) == {"j@x.com", "archive@test.com"}
+
+
+def test_keyring_failure_is_reported_not_raised_on_page(monkeypatch):
+    from keyring.errors import KeyringError
+
+    def boom(*_):
+        raise KeyringError("locked")
+
+    monkeypatch.setattr(smtp.keyring, "get_password", boom)
+    assert smtp.password_is_set("me@test.com") is False
+    with pytest.raises(smtp.MissingPasswordError, match="credential store"):
+        smtp.get_password("me@test.com")
+
+
+def test_damaged_port_setting_falls_back_to_default(session):
+    from secretary.db.models import Setting
+
+    session.add(Setting(key="smtp.port", value="abc"))
+    session.flush()
+    assert load_smtp(session).port == 465
