@@ -1,6 +1,7 @@
 import streamlit as st
 
-from secretary.services import backup, smtp
+from secretary.services import backup, custom_fields, smtp
+from secretary.services import message_types as mts
 from secretary.services.settings import (
     SECURITY_MODES,
     SmtpSettings,
@@ -126,3 +127,45 @@ if backup_folder:
             f"**Last backup:** {backup.backup_time(existing[0]) or existing[0].name}"
         )
         st.caption(f"{len(existing)} backups in this folder.")
+
+# ---- letter templates --------------------------------------------------------
+st.subheader("Letter templates")
+st.caption(
+    "One Word file per language holds the letterhead, stamp and layout shared by "
+    "every message type. Put these placeholders in it: `{{ ref }}`, "
+    "`{{ date_iso }}`, `{{ client.name }}`, `{{ client.address }}`, "
+    "`{{ contact.name }}`, `{{ contact.role }}`, `{{ project.name }}`, "
+    "`{{ subject }}` and `{{ body }}`."
+)
+for code, language in mts.LANGUAGES.items():
+    path = mts.letter_path(code)
+    with st.container(border=True):
+        st.markdown(f"**{language}**")
+        if path.exists():
+            st.success(
+                "Uploaded. Upload again to replace it.", icon=":material/check_circle:"
+            )
+        else:
+            st.info("Not uploaded. Needed only if a message type uses this language.")
+        upload = st.file_uploader(
+            f"{language} letter (.docx)",
+            type=["docx"],
+            key=f"letter_{code}",
+            label_visibility="collapsed",
+        )
+        if upload is not None and st.button(
+            "Use this file", key=f"letter_use_{code}", type="primary"
+        ):
+            try:
+                used = mts.store_letter_template(code, upload.getvalue())
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                unknown = used - custom_fields.RESERVED_KEYS
+                note = (
+                    f" Unknown placeholders: {', '.join(sorted(unknown))}."
+                    if unknown
+                    else ""
+                )
+                flash("success", f"{language} letter template saved." + note)
+                st.rerun()

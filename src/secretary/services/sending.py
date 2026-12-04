@@ -56,8 +56,8 @@ class Draft:
     contacts: list[Contact]
     date: dt.date
     cc: list[str] = field(default_factory=list)
-    params: dict = field(default_factory=dict)  # raw values from the form
-    body: str | None = None  # text the user typed; None = use the template text
+    params: dict = field(default_factory=dict)  # invoice amount and due date, if any
+    body: str | None = None  # text the user typed; None = use the message type text
 
 
 @dataclass
@@ -93,7 +93,7 @@ def _validate(session: Session, draft: Draft) -> MessageTemplate:
     template = _template_for(draft)
     if template is None:
         raise ValueError(f"'{mt.name}' has no {draft.language} version.")
-    problems = mts.check_template(session, mt, template)
+    problems = mts.check_template(mt, template)
     if problems:
         raise ValueError("This message type is not ready:\n" + "\n".join(problems))
     return template
@@ -104,9 +104,7 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     ValueError (RenderError is one) with a message fit to show the user."""
     template = _validate(session, draft)
     mt = draft.message_type
-    params = custom_fields.normalize_values(mts.list_fields(session, mt), draft.params)
-    if mt.tracked_as_invoice:
-        invoices.terms(mt, params, draft.date)  # an invoice needs a valid amount
+    params = invoices.parse_params(mt, draft.params, draft.date)
     context = documents.build_context(
         draft.client,
         draft.project,
@@ -127,11 +125,10 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
         raise ValueError("The email subject is empty.")
     context["subject"] = subject
 
-    typed = draft.body if mt.body_mode != "fixed" else None
-    if typed is None and mt.body_mode != "free":
+    if draft.body is None:
         body = documents.render_text(template.body_template, context).strip()
     else:
-        body = (typed or "").strip()
+        body = draft.body.strip()
     if not body:
         raise ValueError("The email text is empty.")
     context["body"] = body
@@ -150,7 +147,7 @@ def preview(
     """Render with the suggested ref, without reserving it or sending anything."""
     rendered = render(session, draft, suggested_ref(session, draft))
     files = documents.render_files(
-        mts.template_path(rendered.template), rendered.context, out_dir, "preview"
+        mts.letter_path(draft.language), rendered.context, out_dir, "preview"
     )
     return rendered, files
 
@@ -222,7 +219,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     trial = render(session, draft, suggested_ref(session, draft))
     with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
         documents.render_docx(
-            mts.template_path(trial.template), trial.context, Path(tmp) / "dry.docx"
+            mts.letter_path(draft.language), trial.context, Path(tmp) / "dry.docx"
         )
     if not allow_duplicate:
         _check_not_duplicate(session, draft, trial)
@@ -279,7 +276,7 @@ def _deliver(
                 f"Archive files for {doc.ref} already exist; nothing was overwritten."
             )
         files = documents.render_files(
-            mts.template_path(rendered.template),
+            mts.letter_path(doc.language),
             rendered.context,
             docx_path.parent,
             docx_path.stem,

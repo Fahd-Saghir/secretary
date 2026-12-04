@@ -117,11 +117,11 @@ with db() as session:
         key="send_type",
     )
     mt = types[type_id]
-    languages = mts.ready_languages(session, mt)
+    languages = mts.ready_languages(mt)
     if not languages:
         st.warning(
             "This message type is not ready to send yet:\n\n"
-            + "\n".join(f"- {p}" for p in mts.check_message_type(session, mt))
+            + "\n".join(f"- {p}" for p in mts.check_message_type(mt))
         )
         st.stop()
     col3, col4 = st.columns(2)
@@ -141,8 +141,17 @@ with db() as session:
         )
     date = col4.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
 
-    fields = mts.list_fields(session, mt)
-    params = {f.key: render_custom_field(f, key=f"p{nonce}_{mt.id}") for f in fields}
+    params = {}
+    if mt.tracked_as_invoice:
+        col5, col6 = st.columns(2)
+        params["amount"] = col5.text_input("Amount", key=f"amount{nonce}_{mt.id}")
+        due = col6.date_input(
+            "Due date (optional)",
+            value=None,
+            format="DD/MM/YYYY",
+            key=f"due{nonce}_{mt.id}",
+        )
+        params["due_date"] = due.isoformat() if due else ""
     cc = _split_addresses(
         st.text_input(
             "CC (optional, comma separated)",
@@ -167,26 +176,20 @@ with db() as session:
         st.warning(str(e))  # e.g. the client has no abbreviation
         st.stop()
 
-    # ---- the email text ------------------------------------------------------
-    st.subheader("Email")
-    default_body = ""
-    if mt.body_mode != "free":
-        try:
-            default_body = sending.render(session, draft, suggested_ref).body
-        except ValueError as e:
-            st.info(str(e))  # usually: a required field is still empty
-            st.stop()
+    # ---- the letter text -----------------------------------------------------
+    st.subheader("Letter")
+    try:
+        default_body = sending.render(session, draft, suggested_ref).body
+    except ValueError as e:
+        st.info(str(e))  # usually: the invoice amount is still empty
+        st.stop()
     text = st.text_area(
-        "Email text",
+        "Text (fixed for this message type; edit it here for this letter only)",
         value=default_body,
         height=200,
-        disabled=mt.body_mode == "fixed",
         key=f"body{nonce}_{mt.id}_{language}_{hash(default_body)}",
     )
-    if mt.body_mode != "fixed":
-        draft.body = (
-            None if text == default_body and mt.body_mode == "editable" else text
-        )
+    draft.body = None if text == default_body else text
     try:
         rendered = sending.render(session, draft, suggested_ref)
     except ValueError as e:

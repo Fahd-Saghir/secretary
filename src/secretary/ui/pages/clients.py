@@ -14,11 +14,15 @@ with st.expander("Add a client"), st.form("add_client", clear_on_submit=True):
     abbreviation = st.text_input(
         "Abbreviation", help="Optional short code for the client, e.g. ACME"
     )
+    address = st.text_area(
+        "Address lines (printed under the name in letters)",
+        help="e.g. city, country, department - one per line",
+    )
     notes = st.text_area("Notes")
     if st.form_submit_button("Add client"):
         try:
             with db() as session:
-                directory.create_client(session, name, abbreviation, notes)
+                directory.create_client(session, name, abbreviation, notes, address)
             flash("success", f"Client '{name.strip()}' added.")
             st.rerun()
         except ValueError as e:
@@ -43,6 +47,9 @@ with db() as session:
     with st.form(f"edit_client_{client.id}"):
         name = st.text_input("Company name", value=client.name)
         abbreviation = st.text_input("Abbreviation", value=client.abbreviation)
+        address = st.text_area(
+            "Address lines (printed under the name in letters)", value=client.address
+        )
         notes = st.text_area("Notes", value=client.notes)
         col1, col2 = st.columns(2)
         save = col1.form_submit_button("Save client")
@@ -51,7 +58,7 @@ with db() as session:
         )
     try:
         if save:
-            directory.update_client(session, client, name, abbreviation, notes)
+            directory.update_client(session, client, name, abbreviation, notes, address)
             session.commit()
             flash("success", "Client saved.")
             st.rerun()

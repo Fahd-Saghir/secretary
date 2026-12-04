@@ -10,25 +10,32 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from secretary.db.models import Document, Invoice, MessageType
+from secretary.services import custom_fields
 
 STATUSES = {"sent": "Sent", "overdue": "Overdue", "paid": "Paid"}
 
 
-def terms(
-    mt: MessageType, params: dict, issue_date: dt.date
-) -> tuple[Decimal, dt.date | None]:
-    """Amount and due date from a message's (already validated) fields."""
-    raw_amount = params.get(mt.amount_field_key, "")
-    if not raw_amount:
+def parse_params(mt: MessageType, raw: dict, issue_date: dt.date) -> dict:
+    """The inputs of an invoice-type message: `amount` (required) and an
+    optional `due_date`, as stored text. Other types take no inputs."""
+    if not mt.tracked_as_invoice:
+        return {}
+    if not str(raw.get("amount") or "").strip():
         raise ValueError("Enter the invoice amount.")
-    amount = Decimal(raw_amount)
-    if amount <= 0:
+    amount = custom_fields.parse_number(raw["amount"], "Amount")
+    if Decimal(amount) <= 0:
         raise ValueError("The invoice amount must be more than zero.")
-    raw_due = params.get(mt.due_date_field_key, "") if mt.due_date_field_key else ""
-    due = dt.date.fromisoformat(raw_due) if raw_due else None
-    if due and due < issue_date:
+    due = raw.get("due_date")
+    due_text = custom_fields.parse_date(due, "Due date") if due else ""
+    if due_text and dt.date.fromisoformat(due_text) < issue_date:
         raise ValueError("The due date cannot be before the invoice date.")
-    return amount, due
+    return {"amount": amount, "due_date": due_text}
+
+
+def terms(params: dict) -> tuple[Decimal, dt.date | None]:
+    """Amount and due date from validated message inputs."""
+    due = params.get("due_date")
+    return Decimal(params["amount"]), dt.date.fromisoformat(due) if due else None
 
 
 def create_for_document(session: Session, doc: Document) -> Invoice | None:
@@ -36,7 +43,7 @@ def create_for_document(session: Session, doc: Document) -> Invoice | None:
     mt = doc.message_type
     if not mt.tracked_as_invoice:
         return None
-    amount, due = terms(mt, doc.params, doc.doc_date)
+    amount, due = terms(doc.params)
     invoice = Invoice(document=doc, amount=str(amount), due_date=due)
     session.add(invoice)
     return invoice

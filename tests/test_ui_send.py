@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import streamlit as st
+from conftest import install_letters
 from sqlalchemy import func, select
 from streamlit.testing.v1 import AppTest
 
@@ -15,11 +16,9 @@ from secretary.services import message_types as mts
 from secretary.services.settings import SmtpSettings, save_smtp
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
-SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
 
 
-@pytest.fixture
-def app_data(tmp_path, monkeypatch, smtp_server):
+def _build(tmp_path, monkeypatch, smtp_server, invoice):
     handler, port = smtp_server
     monkeypatch.setenv("SECRETARY_DATA_DIR", str(tmp_path))
     st.cache_resource.clear()
@@ -30,6 +29,7 @@ def app_data(tmp_path, monkeypatch, smtp_server):
         "convert_to_pdf",
         lambda docx, pdf, timeout=0: Path(pdf).write_bytes(b"%PDF") or Path(pdf),
     )
+    install_letters("en")
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
@@ -46,19 +46,24 @@ def app_data(tmp_path, monkeypatch, smtp_server):
         client = directory.create_client(s, "Acme")
         directory.create_project(s, client, "Tower")
         directory.create_contact(s, client, "Sam Carter", "sam@x.com")
-        mt = mts.create_message_type(s, "NOC", "noc", "editable", "en")
-        mts.add_field(s, mt, "Work Description", "long_text", required=True)
-        mts.add_field(s, mt, "Valid Until", "date")
-        mts.add_field(s, mt, "Amount", "number")
-        mts.set_invoice_tracking(s, mt, True, "amount")
-        template = mt.templates[0]
-        mts.store_template_file(
-            s, template, (SAMPLES / "sample_noc_en.docx").read_bytes()
-        )
+        mt = mts.create_message_type(s, "NOC", "en", tracked_as_invoice=invoice)
         mts.update_template_texts(
-            s, template, "NOC {{ project.name }}", "Dear {{ contact.name }}"
+            s, mt.templates[0], "NOC {{ project.name }}", "Dear {{ contact.name }}"
         )
     engine.dispose()
+    return handler
+
+
+@pytest.fixture
+def app_data(tmp_path, monkeypatch, smtp_server):
+    handler = _build(tmp_path, monkeypatch, smtp_server, invoice=True)
+    yield handler, tmp_path
+    st.cache_resource.clear()
+
+
+@pytest.fixture
+def plain_data(tmp_path, monkeypatch, smtp_server):
+    handler = _build(tmp_path, monkeypatch, smtp_server, invoice=False)
     yield handler, tmp_path
     st.cache_resource.clear()
 
@@ -69,13 +74,12 @@ def _send_once(handler):
 
     at.multiselect[0].select(1)  # To: Sam (contact id 1)
     at.run()
-    assert any("required" in i.value for i in at.info)  # work description empty
+    assert any("Enter the invoice amount" in i.value for i in at.info)
 
-    at.text_area(key="p0_1_work_description").input("Cabling and testing")
-    at.text_input(key="p0_1_amount").input("1,500")
+    at.text_input(key="amount0_1").input("1,500")
     at.run()
     assert not at.exception
-    body = next(t for t in at.text_area if t.label == "Email text")
+    body = next(t for t in at.text_area if t.label.startswith("Text"))
     assert body.value == "Dear Sam Carter"
     assert next(t for t in at.text_input if t.label == "Subject").value == "NOC Tower"
 
@@ -91,7 +95,49 @@ def test_send_screen_end_to_end(app_data):
     engine = make_engine()
     with session_scope(engine) as s:
         assert s.scalar(select(func.count()).select_from(Document)) == 1
+        assert s.scalars(select(Document)).one().params["amount"] == "1500"
     engine.dispose()
+
+
+def test_invoice_type_shows_amount_and_due_date_inputs(app_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+    assert at.text_input(key="amount0_1").label == "Amount"
+    assert any(d.label.startswith("Due date") for d in at.date_input)
+
+
+def test_bad_invoice_amount_is_explained_not_sent(app_data):
+    handler, _ = app_data
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    at.multiselect[0].select(1)
+    at.run()
+    at.text_input(key="amount0_1").input("-3")
+    at.run()
+    assert not at.exception
+    assert any("more than zero" in i.value for i in at.info)
+    assert not [b for b in at.button if b.label == "Send"]  # page stops before it
+    assert handler.envelopes == []
+
+
+def test_plain_type_has_no_amount_input(plain_data):
+    handler, _ = plain_data
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    at.multiselect[0].select(1)
+    at.run()
+    assert not at.exception
+    assert not [t for t in at.text_input if t.label == "Amount"]
+    assert len(at.date_input) == 1  # only the letter date
+    next(b for b in at.button if b.label == "Send").click().run()
+    assert not at.exception and not at.error
+    assert any("Reference 01-0001" in s.value for s in at.success)
+    assert len(handler.envelopes) == 1
+
+
+def test_not_ready_type_is_explained(app_data):
+    mts.letter_path("en").unlink()
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+    assert any("not ready" in w.value for w in at.warning)
 
 
 def test_send_log_shows_the_sent_message(app_data):

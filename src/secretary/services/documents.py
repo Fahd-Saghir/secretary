@@ -69,7 +69,11 @@ def build_context(
 ) -> dict:
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
-        "client": {"name": client.name, "abbreviation": client.abbreviation},
+        "client": {
+            "name": client.name,
+            "abbreviation": client.abbreviation,
+            "address": client.address,
+        },
         # built-ins last, so a field that shares a built-in name cannot hide it
         "project": {
             **project.custom_values,

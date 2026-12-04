@@ -4,9 +4,14 @@ from pathlib import Path
 
 import pytest
 import streamlit as st
+from conftest import install_letters
+from sqlalchemy import select
 from streamlit.testing.v1 import AppTest
 
 import secretary.ui
+from secretary.db import init_db, make_engine, session_scope
+from secretary.db.models import Client
+from secretary.services import message_types as mts
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
 NAMES = [
@@ -36,16 +41,63 @@ def test_page_renders(name):
     assert not at.exception
 
 
-def test_add_message_type_flow():
+def test_message_types_empty_state():
     at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
-    at.text_input[0].input("NOC")
-    at.button[0].click().run()
     assert not at.exception
-    assert not at.error
-    at = at.run()
+    assert any("No message types yet" in i.value for i in at.info)
+    assert any(b.label == "New message type" for b in at.button)
+
+
+def test_message_type_created_in_service_shows_as_not_ready():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        mts.create_message_type(s, "NOC", "en", "ar")
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
     assert not at.exception
-    # the new type is selectable and reported as not ready (no template yet)
     assert any("Not ready to send" in w.value for w in at.warning)
+    assert [t.label for t in at.tabs] == ["English (main)", "Arabic"]
+
+
+def test_message_type_page_saves_texts_and_becomes_ready():
+    install_letters("en")
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        mt = mts.create_message_type(s, "NOC", "en")
+        template_id = mt.templates[0].id
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
+    at.text_input(key=f"subj_{template_id}").input("NOC {{ project.name }}")
+    at.text_area(key=f"body_{template_id}").input("Dear {{ contact.name }}")
+    next(b for b in at.button if b.label == "Save text").click().run()
+    assert not at.exception and not at.error
+    at = at.run()
+    assert any("Ready to send" in s.value for s in at.success)
+
+
+def test_message_type_page_flags_invoice_only_placeholder():
+    install_letters("en")
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        mt = mts.create_message_type(s, "NOC", "en")
+        mts.update_template_texts(s, mt.templates[0], "NOC", "Pay {{ amount }}")
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
+    assert not at.exception
+    assert any("unknown placeholders: amount" in w.value for w in at.warning)
+
+
+def test_settings_page_shows_letter_template_status():
+    at = AppTest.from_file(str(PAGES / "settings.py"), default_timeout=30).run()
+    assert not at.exception
+    assert any("Not uploaded" in i.value for i in at.info)
+    install_letters("en")
+    at = AppTest.from_file(str(PAGES / "settings.py"), default_timeout=30).run()
+    assert not at.exception
+    assert any("Uploaded" in s.value for s in at.success)
 
 
 def test_add_client_flow():
@@ -57,3 +109,15 @@ def test_add_client_flow():
     assert not at.error
     at = at.run()
     assert at.selectbox[0].value is not None  # client now selectable
+
+
+def test_client_address_is_saved_from_the_form():
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
+    at.text_input[0].input("Acme Co")
+    next(t for t in at.text_area if t.label.startswith("Address")).input("Dubai\nUAE")
+    at.button[0].click().run()
+    assert not at.exception and not at.error
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert s.scalars(select(Client)).one().address == "Dubai\nUAE"
+    engine.dispose()

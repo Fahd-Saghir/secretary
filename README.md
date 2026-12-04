@@ -8,10 +8,11 @@ Full requirements: [docs/PRD.md](docs/PRD.md).
 Early development.
 - M0 project setup: done
 - M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
-- M2 message types and documents: message types with custom fields, English/Arabic Word templates, email text, test render to Word and PDF: done
+- M2 message types and documents: message types, English/Arabic Word templates, email text, test render to Word and PDF: done
 - M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
 - M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
 - M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Send page: done
+- M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, recipient comes from client/project/contact, Send asks only for the date (and amount for invoices): in progress. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 

@@ -16,10 +16,7 @@ def world(session):
     other = directory.create_client(session, "Beta", "BETA")
     project = directory.create_project(session, client, "Tower")
     other_project = directory.create_project(session, other, "Mall")
-    mt = mts.create_message_type(session, "Invoice", "invoice", "free", "en")
-    mts.add_field(session, mt, "Amount", "number")
-    mts.add_field(session, mt, "Due", "date")
-    mts.set_invoice_tracking(session, mt, True, "amount", "due")
+    mt = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
     return client, project, other_project, mt
 
 
@@ -34,26 +31,60 @@ def _invoice(session, world, n, amount, due, project=None):
         language="en",
         doc_date=dt.date(2026, 11, 1),
         status="sent",
-        params={"amount": amount, "due": due},
+        params={"amount": amount, "due_date": due},
     )
     session.add(doc)
     session.flush()
     return invoices.create_for_document(session, doc)
 
 
-def test_terms_validation(world):
+def test_parse_params_validation(world):
     mt = world[3]
     issued = dt.date(2026, 11, 1)
-    assert invoices.terms(mt, {"amount": "10.50", "due": "2027-01-02"}, issued) == (
+    assert invoices.parse_params(
+        mt, {"amount": "1,250.50", "due_date": dt.date(2027, 1, 2)}, issued
+    ) == {"amount": "1250.50", "due_date": "2027-01-02"}
+    assert invoices.parse_params(mt, {"amount": 5, "due_date": ""}, issued) == {
+        "amount": "5",
+        "due_date": "",
+    }
+    assert invoices.parse_params(mt, {"amount": "5"}, issued)["due_date"] == ""
+    with pytest.raises(ValueError, match="before the invoice date"):
+        invoices.parse_params(mt, {"amount": "5", "due_date": "2026-10-31"}, issued)
+    with pytest.raises(ValueError, match="valid date"):
+        invoices.parse_params(mt, {"amount": "5", "due_date": "soon"}, issued)
+    with pytest.raises(ValueError, match="Enter the invoice amount"):
+        invoices.parse_params(mt, {"amount": " "}, issued)
+    with pytest.raises(ValueError, match="Enter the invoice amount"):
+        invoices.parse_params(mt, {}, issued)
+    with pytest.raises(ValueError, match="must be a number"):
+        invoices.parse_params(mt, {"amount": "abc"}, issued)
+    for bad in ("0", "-1", "0.00"):
+        with pytest.raises(ValueError, match="more than zero"):
+            invoices.parse_params(mt, {"amount": bad}, issued)
+
+
+def test_due_on_the_invoice_date_is_allowed(world):
+    mt = world[3]
+    day = dt.date(2026, 11, 1)
+    assert invoices.parse_params(mt, {"amount": "1", "due_date": day}, day) == {
+        "amount": "1",
+        "due_date": "2026-11-01",
+    }
+
+
+def test_non_invoice_types_take_no_inputs(session, world):
+    plain = mts.create_message_type(session, "Plain", "en")
+    assert invoices.parse_params(plain, {"amount": "oops"}, TODAY) == {}
+    assert invoices.parse_params(plain, {}, TODAY) == {}
+
+
+def test_terms_reads_validated_params():
+    assert invoices.terms({"amount": "10.50", "due_date": "2027-01-02"}) == (
         Decimal("10.50"),
         dt.date(2027, 1, 2),
     )
-    assert invoices.terms(mt, {"amount": "5", "due": ""}, issued)[1] is None
-    with pytest.raises(ValueError, match="before the invoice date"):
-        invoices.terms(mt, {"amount": "5", "due": "2026-10-31"}, issued)
-    for bad in ("", "0", "-1"):
-        with pytest.raises(ValueError):
-            invoices.terms(mt, {"amount": bad}, issued)
+    assert invoices.terms({"amount": "5", "due_date": ""}) == (Decimal(5), None)
 
 
 def test_status_from_dates(session, world):
@@ -69,7 +100,7 @@ def test_status_from_dates(session, world):
 
 def test_only_tracked_types_create_invoices(session, world):
     mt = world[3]
-    mts.set_invoice_tracking(session, mt, False)
+    mts.update_message_type(session, mt, mt.name, "", False)
     assert _invoice(session, world, 1, "100", "") is None
 
 

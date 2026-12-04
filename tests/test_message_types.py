@@ -1,13 +1,11 @@
 import io
-from pathlib import Path
 
 import pytest
+from conftest import SAMPLES, install_letters
 from docx import Document
 
-from secretary.services import custom_fields, directory, documents
+from secretary.services import directory, documents
 from secretary.services import message_types as mts
-
-SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
 
 
 @pytest.fixture(autouse=True)
@@ -15,226 +13,318 @@ def data_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRETARY_DATA_DIR", str(tmp_path / "data"))
 
 
-def _noc(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "en", "ar")
-    mts.add_field(session, mt, "Work Description", "long_text", required=True)
-    mts.add_field(session, mt, "Valid Until", "date")
+def _letter_bytes(*lines: str) -> bytes:
+    doc = Document()
+    for line in lines:
+        doc.add_paragraph(line)
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+def _noc(session, languages=("en", "ar")):
+    mt = mts.create_message_type(session, "NOC", *languages)
+    for t in mt.templates:
+        mts.update_template_texts(
+            session, t, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
+        )
     return mt
 
 
+# ---- creating and editing message types --------------------------------------
+
+
 def test_create_with_two_languages(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "ar", "en")
+    mt = mts.create_message_type(session, "NOC", "ar", "en")
     assert [(t.language, t.is_primary) for t in mt.templates] == [
         ("ar", True),
         ("en", False),
     ]
+    assert mt.tracked_as_invoice is False
+
+
+def test_create_as_invoice(session):
+    mt = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
+    assert mt.tracked_as_invoice is True
+    assert [t.language for t in mt.templates] == ["en"]
 
 
 def test_create_validation(session):
-    mts.create_message_type(session, "NOC", "noc", "editable", "en")
+    mts.create_message_type(session, "NOC", "en")
     with pytest.raises(ValueError, match="already exists"):
-        mts.create_message_type(session, "noc", "noc", "editable", "en")
+        mts.create_message_type(session, "noc", "en")
     with pytest.raises(ValueError, match="differ"):
-        mts.create_message_type(session, "X", "noc", "editable", "en", "en")
+        mts.create_message_type(session, "X", "en", "en")
     with pytest.raises(ValueError, match="primary language"):
-        mts.create_message_type(session, "Y", "noc", "editable", "")
+        mts.create_message_type(session, "Y", "")
+    with pytest.raises(ValueError, match="primary language"):
+        mts.create_message_type(session, "Y", "fr")
+    with pytest.raises(ValueError, match="Unknown second"):
+        mts.create_message_type(session, "Z", "en", "fr")
     with pytest.raises(ValueError, match="Name"):
-        mts.create_message_type(session, " ", "noc", "editable", "en")
+        mts.create_message_type(session, " ", "en")
+    with pytest.raises(ValueError, match="at most"):
+        mts.create_message_type(session, "x" * 201, "en")
 
 
 def test_second_language_limits(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "fixed", "en")
+    mt = mts.create_message_type(session, "NOC", "en")
     mts.add_secondary_language(session, mt, "ar")
     with pytest.raises(ValueError, match="at most two"):
         mts.add_secondary_language(session, mt, "en")
     assert [t.language for t in mt.templates] == ["en", "ar"]
 
 
+def test_second_language_must_be_new_and_known(session):
+    mt = mts.create_message_type(session, "NOC", "en")
+    with pytest.raises(ValueError, match="does not have yet"):
+        mts.add_secondary_language(session, mt, "en")
+    with pytest.raises(ValueError, match="does not have yet"):
+        mts.add_secondary_language(session, mt, "fr")
+
+
 def test_default_cc_validated_and_normalised(session):
     mt = _noc(session)
-    mts.update_message_type(session, mt, "NOC", "noc", "fixed", "a@x.com; b@y.com")
+    mts.update_message_type(session, mt, "NOC", "a@x.com; b@y.com", False)
     assert mt.default_cc == "a@x.com, b@y.com"
+    assert mts.default_cc_list(mt) == ["a@x.com", "b@y.com"]
     with pytest.raises(ValueError, match="not a valid email"):
-        mts.update_message_type(session, mt, "NOC", "noc", "fixed", "nope")
+        mts.update_message_type(session, mt, "NOC", "nope", False)
 
 
-def test_fields_are_per_message_type_and_reserved_keys_blocked(session):
-    a = mts.create_message_type(session, "A", "other", "free", "en")
-    b = mts.create_message_type(session, "B", "other", "free", "en")
-    mts.add_field(session, a, "Amount", "number")
-    mts.add_field(session, b, "Amount", "number")  # same key, other type: fine
-    with pytest.raises(ValueError, match="already exists"):
-        mts.add_field(session, a, "amount", "number")
-    with pytest.raises(ValueError, match="filled in by the program"):
-        mts.add_field(session, a, "Date", "date")
-    assert [f.key for f in mts.list_fields(session, a)] == ["amount"]
-
-
-def test_project_fields_unaffected_by_message_type_fields(session):
-    mt = mts.create_message_type(session, "A", "other", "free", "en")
-    mts.add_field(session, mt, "Site", "text")
-    custom_fields.create_definition(session, "project", "Site", "text")  # no clash
-    with pytest.raises(ValueError, match="filled in by the program"):
-        custom_fields.create_definition(session, "project", "Name", "text")
-
-
-def test_invoice_tracking_rules(session):
-    mt = mts.create_message_type(session, "Invoice", "invoice", "editable", "en")
-    mts.add_field(session, mt, "Amount", "number")
-    mts.add_field(session, mt, "Due", "date")
-    mts.add_field(session, mt, "Note", "text")
-    with pytest.raises(ValueError, match="Number field"):
-        mts.set_invoice_tracking(session, mt, True, "note")
-    with pytest.raises(ValueError, match="Date field"):
-        mts.set_invoice_tracking(session, mt, True, "amount", "note")
-    mts.set_invoice_tracking(session, mt, True, "amount", "due")
-    assert (mt.tracked_as_invoice, mt.amount_field_key) == (True, "amount")
-    amount = next(f for f in mts.list_fields(session, mt) if f.key == "amount")
-    with pytest.raises(ValueError, match="invoice tracking"):
-        mts.delete_field(session, mt, amount)
-    mts.set_invoice_tracking(session, mt, False)
-    mts.delete_field(session, mt, amount)
-
-
-def test_store_template_and_check(session):
+def test_update_can_toggle_invoice_tracking(session):
     mt = _noc(session)
-    en, ar = mt.templates
-    en_vars = mts.store_template_file(
-        session, en, (SAMPLES / "sample_noc_en.docx").read_bytes()
-    )
-    assert {"ref", "contact", "work_description", "valid_until"} <= en_vars
-    assert mts.template_path(en).exists()
-
-    # still missing: Arabic file and all email text
-    problems = mts.check_message_type(session, mt)
-    assert any("Arabic: no Word template" in p for p in problems)
-    assert any("English: the email subject is empty" in p for p in problems)
-
-    mts.store_template_file(session, ar, (SAMPLES / "sample_noc_ar.docx").read_bytes())
-    for t in mt.templates:
-        mts.update_template_texts(
-            session, t, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
-        )
-    assert mts.check_message_type(session, mt) == []
-
-
-def test_check_reports_unknown_placeholders(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "en")
-    en = mt.templates[0]
-    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
-    mts.update_template_texts(session, en, "Hi {{ nonsense }}", "Body")
-    problems = " ".join(mts.check_message_type(session, mt))
-    assert "work_description" in problems  # docx field not defined on this type
-    assert "nonsense" in problems
-
-
-def test_rejects_non_docx_upload(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "en")
-    with pytest.raises(ValueError, match="not a valid Word"):
-        mts.store_template_file(session, mt.templates[0], b"definitely not a docx")
-    assert mt.templates[0].template_file == ""
-
-
-def test_bad_placeholder_syntax_rejected(session):
-    mt = mts.create_message_type(session, "NOC", "noc", "editable", "en")
-    with pytest.raises(ValueError, match="syntax"):
-        mts.update_template_texts(session, mt.templates[0], "Hi {{ oops", "Body")
-
-
-def test_render_sample_english(session, tmp_path):
-    mt = _noc(session)
-    en = mt.templates[0]
-    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
-    mts.update_template_texts(
-        session, en, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
-    )
-    result = mts.render_sample(session, mt, en, tmp_path / "out")
-    assert result.subject == "NOC - Sample Project"
-    assert result.body == "Dear Sam Carter"
-    assert result.files.docx_path.exists()
-    # PDF needs Word; either way the Word output must be available
-    assert result.files.pdf_path is not None or result.files.pdf_error
-
-
-def test_render_sample_needs_template_and_valid_text(session, tmp_path):
-    mt = _noc(session)
-    en = mt.templates[0]
-    with pytest.raises(documents.RenderError, match="Upload a Word template"):
-        mts.render_sample(session, mt, en, tmp_path)
-    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
-    mts.update_template_texts(session, en, "Hi {{ ghost }}", "x")
-    with pytest.raises(documents.RenderError, match="ghost"):
-        mts.render_sample(session, mt, en, tmp_path)
-
-
-def test_directory_unchanged_by_message_types(session):
-    # sanity: unrelated services still work in the same session
-    assert directory.create_client(session, "Acme").name == "Acme"
-
-
-def test_failed_reupload_keeps_the_working_template(session):
-    mt = _noc(session)
-    en = mt.templates[0]
-    good = (SAMPLES / "sample_noc_en.docx").read_bytes()
-    mts.store_template_file(session, en, good)
-
-    broken = Document(io.BytesIO(good))
-    broken.paragraphs[0].text = "{{ oops"  # valid .docx, broken placeholder
-    buffer = io.BytesIO()
-    broken.save(buffer)
-    with pytest.raises(documents.RenderError, match="syntax"):
-        mts.store_template_file(session, en, buffer.getvalue())
-
-    assert mts.template_path(en).read_bytes() == good
-    assert not list(mts.template_path(en).parent.glob("*.new"))
-
-
-def test_oversized_upload_rejected(session):
-    mt = _noc(session)
-    with pytest.raises(ValueError, match="too large"):
-        mts.store_template_file(
-            session, mt.templates[0], b"x" * (mts.MAX_TEMPLATE_BYTES + 1)
-        )
-
-
-def test_message_type_names_ignore_unicode_case(session):
-    mts.create_message_type(session, "École", "noc", "editable", "en")
-    with pytest.raises(ValueError, match="already exists"):
-        mts.create_message_type(session, "école", "noc", "editable", "en")
+    mts.update_message_type(session, mt, "NOC", "", True)
+    assert mt.tracked_as_invoice is True
+    mts.update_message_type(session, mt, "NOC", "", False)
+    assert mt.tracked_as_invoice is False
 
 
 def test_failed_update_does_not_change_the_type(session):
     mt = _noc(session)
     with pytest.raises(ValueError, match="not a valid email"):
-        mts.update_message_type(session, mt, "Renamed", "noc", "fixed", "nope")
-    assert mt.name == "NOC"
+        mts.update_message_type(session, mt, "Renamed", "nope", True)
+    assert (mt.name, mt.tracked_as_invoice) == ("NOC", False)
 
 
-def test_corrupt_template_file_is_a_reported_problem_not_a_crash(session):
+def test_rename_to_an_existing_name_is_refused(session):
+    mts.create_message_type(session, "Invoice", "en")
     mt = _noc(session)
-    en = mt.templates[0]
-    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
-    mts.template_path(en).write_bytes(b"truncated")  # e.g. quarantined by antivirus
-    problems = " ".join(mts.check_message_type(session, mt))
-    assert "could not be read" in problems
+    with pytest.raises(ValueError, match="already exists"):
+        mts.update_message_type(session, mt, "invoice", "", False)
+    mts.update_message_type(session, mt, "NOC", "", False)  # own name is fine
 
 
-def test_sample_subject_is_one_line(session, tmp_path):
+def test_message_type_names_ignore_unicode_case(session):
+    mts.create_message_type(session, "École", "en")
+    with pytest.raises(ValueError, match="already exists"):
+        mts.create_message_type(session, "école", "en")
+
+
+def test_archiving_hides_from_the_default_list(session):
     mt = _noc(session)
-    en = mt.templates[0]
-    mts.store_template_file(session, en, (SAMPLES / "sample_noc_en.docx").read_bytes())
-    mts.update_template_texts(session, en, "NOC {{ work_description }}", "Body")
-    result = mts.render_sample(session, mt, en, tmp_path / "out")
-    assert "\n" not in result.subject
+    mts.set_archived(session, mt, True)
+    assert mts.list_message_types(session) == []
+    assert mts.list_message_types(session, include_archived=True) == [mt]
+
+
+def test_bad_placeholder_syntax_rejected(session):
+    mt = mts.create_message_type(session, "NOC", "en")
+    with pytest.raises(ValueError, match="syntax"):
+        mts.update_template_texts(session, mt.templates[0], "Hi {{ oops", "Body")
+    with pytest.raises(ValueError, match="syntax"):
+        mts.update_template_texts(session, mt.templates[0], "Hi", "Body {{ oops")
+
+
+# ---- the shared letter templates ---------------------------------------------
+
+
+def test_letter_path_is_per_language(session):
+    assert mts.letter_path("en").name == "letter_en.docx"
+    assert mts.letter_path("ar").parent == mts.templates_root()
+
+
+def test_store_letter_template_valid(session):
+    used = mts.store_letter_template("en", (SAMPLES / "letter_en.docx").read_bytes())
+    assert {"ref", "contact", "client", "subject", "body"} <= used
+    assert mts.letter_path("en").exists()
+    assert mts.letter_problems("en") == []
+
+
+def test_store_letter_template_reports_unknown_placeholders(session):
+    used = mts.store_letter_template(
+        "en", _letter_bytes("{{ body }}", "{{ work_description }}")
+    )
+    assert "work_description" in used
+    assert mts.letter_path("en").exists()  # still saved; the caller warns
+    problems = " ".join(mts.letter_problems("en"))
+    assert "unknown placeholders" in problems and "work_description" in problems
+
+
+def test_store_letter_template_unknown_language(session):
+    with pytest.raises(ValueError, match="Unknown language"):
+        mts.store_letter_template("fr", b"x")
+
+
+def test_rejects_non_docx_upload(session):
+    with pytest.raises(ValueError, match="not a valid Word"):
+        mts.store_letter_template("en", b"definitely not a docx")
+    assert not mts.letter_path("en").exists()
+
+
+def test_oversized_upload_rejected(session):
+    with pytest.raises(ValueError, match="too large"):
+        mts.store_letter_template("en", b"x" * (mts.MAX_TEMPLATE_BYTES + 1))
+    assert not mts.letter_path("en").exists()
+
+
+def test_failed_reupload_keeps_the_working_template(session):
+    good = (SAMPLES / "letter_en.docx").read_bytes()
+    mts.store_letter_template("en", good)
+
+    with pytest.raises(documents.RenderError, match="syntax"):
+        mts.store_letter_template("en", _letter_bytes("{{ oops"))
+    with pytest.raises(ValueError, match="not a valid Word"):
+        mts.store_letter_template("en", b"nope")
+
+    assert mts.letter_path("en").read_bytes() == good
+    assert not list(mts.letter_path("en").parent.glob("*.new"))
 
 
 def test_locked_template_file_gives_friendly_error(session, monkeypatch):
-    mt = _noc(session)
-    good = (SAMPLES / "sample_noc_en.docx").read_bytes()
+    good = (SAMPLES / "letter_en.docx").read_bytes()
 
     def locked(*_):
         raise PermissionError("in use")
 
     monkeypatch.setattr(mts.os, "replace", locked)
     with pytest.raises(ValueError, match="in use"):
-        mts.store_template_file(session, mt.templates[0], good)
+        mts.store_letter_template("en", good)
+    assert not list(mts.templates_root().glob("*.new"))
+
+
+def test_letter_problems_missing_and_corrupt(session):
+    assert "no letter template uploaded" in mts.letter_problems("ar")[0]
+    assert mts.letter_problems("ar")[0].startswith("Arabic")
+    install_letters("en")
+    mts.letter_path("en").write_bytes(b"truncated")  # e.g. quarantined by antivirus
+    assert "could not be read" in " ".join(mts.letter_problems("en"))
+
+
+# ---- checks -------------------------------------------------------------------
+
+
+def test_check_message_type_lists_every_gap(session):
+    mt = mts.create_message_type(session, "NOC", "en", "ar")
+    install_letters("en")
+    problems = mts.check_message_type(mt)
+    assert any("Arabic: no letter template" in p for p in problems)
+    assert any("English: the subject is empty" in p for p in problems)
+    assert any("English: the text is empty" in p for p in problems)
+
+    install_letters("ar")
+    for t in mt.templates:
+        mts.update_template_texts(
+            session, t, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
+        )
+    assert mts.check_message_type(mt) == []
+    assert mts.ready_languages(mt) == ["en", "ar"]
+
+
+def test_ready_languages_needs_only_one_working_language(session):
+    mt = _noc(session)
+    install_letters("en")  # no Arabic letter
+    assert mts.ready_languages(mt) == ["en"]
+
+
+def test_check_reports_unknown_placeholders_in_subject_and_text(session):
+    mt = mts.create_message_type(session, "NOC", "en")
+    install_letters("en")
+    mts.update_template_texts(session, mt.templates[0], "Hi {{ nonsense }}", "{{ x }}")
+    problems = mts.check_message_type(mt)
+    assert any("subject uses unknown placeholders: nonsense" in p for p in problems)
+    assert any("text uses unknown placeholders: x" in p for p in problems)
+
+
+def test_amount_and_due_date_only_allowed_on_invoice_types(session):
+    install_letters("en")
+    plain = mts.create_message_type(session, "Plain", "en")
+    invoice = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
+    for mt in (plain, invoice):
+        mts.update_template_texts(
+            session,
+            mt.templates[0],
+            "Invoice {{ ref }}",
+            "Please pay {{ amount }} by {{ due_date }}.",
+        )
+    assert mts.check_message_type(invoice) == []
+    problems = " ".join(mts.check_message_type(plain))
+    assert "amount, due_date" in problems
+    # switching the type to an invoice makes the same text valid
+    mts.update_message_type(session, plain, "Plain", "", True)
+    assert mts.check_message_type(plain) == []
+    assert mts.allowed_placeholders(plain) >= mts.INVOICE_KEYS
+
+
+def test_project_fields_are_not_bare_placeholders(session):
+    mt = mts.create_message_type(session, "NOC", "en")
+    install_letters("en")
+    mts.update_template_texts(session, mt.templates[0], "{{ project.site }}", "x")
+    assert mts.check_message_type(mt) == []  # project.<field> is fine
+
+
+def test_bad_syntax_already_stored_is_a_reported_problem(session):
+    mt = _noc(session, ("en",))
+    install_letters("en")
+    mt.templates[0].subject_template = "Hi {{ oops"  # e.g. stored by an old version
+    assert any("subject:" in p and "syntax" in p for p in mts.check_message_type(mt))
+
+
+# ---- test render --------------------------------------------------------------
+
+
+def test_render_sample_english(session, tmp_path):
+    mt = _noc(session, ("en",))
+    install_letters("en")
+    result = mts.render_sample(session, mt, mt.templates[0], tmp_path / "out")
+    assert result.subject == "NOC - Sample Project"
+    assert result.body == "Dear Sam Carter"
+    assert result.files.docx_path.exists()
+    text = "\n".join(p.text for p in Document(str(result.files.docx_path)).paragraphs)
+    assert "Sample City" in text  # the sample client address
+    # PDF needs Word; either way the Word output must be available
+    assert result.files.pdf_path is not None or result.files.pdf_error
+
+
+def test_render_sample_of_an_invoice_fills_amount_and_due_date(session, tmp_path):
+    mt = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
+    install_letters("en")
+    mts.update_template_texts(
+        session, mt.templates[0], "Invoice", "Pay {{ amount }} by {{ due_date }}"
+    )
+    result = mts.render_sample(session, mt, mt.templates[0], tmp_path / "out")
+    assert result.body.startswith("Pay 1000 by 20")
+
+
+def test_render_sample_needs_letter_and_valid_text(session, tmp_path):
+    mt = _noc(session, ("en",))
+    en = mt.templates[0]
+    with pytest.raises(documents.RenderError, match="Upload a letter template"):
+        mts.render_sample(session, mt, en, tmp_path)
+    install_letters("en")
+    en.subject_template = "Hi {{ ghost }}"
+    with pytest.raises(documents.RenderError, match="ghost"):
+        mts.render_sample(session, mt, en, tmp_path)
+
+
+def test_sample_subject_is_one_line(session, tmp_path):
+    mt = _noc(session, ("en",))
+    install_letters("en")
+    mts.update_template_texts(session, mt.templates[0], "NOC\n{{ ref }}", "Body")
+    result = mts.render_sample(session, mt, mt.templates[0], tmp_path / "out")
+    assert "\n" not in result.subject
+
+
+def test_directory_unchanged_by_message_types(session):
+    # sanity: unrelated services still work in the same session
+    assert directory.create_client(session, "Acme").name == "Acme"

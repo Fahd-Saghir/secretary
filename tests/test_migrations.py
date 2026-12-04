@@ -55,3 +55,79 @@ def test_init_db_backs_up_an_old_database_but_not_a_new_one(tmp_path):
     assert backup.read_bytes() == b"first backup"
 
     old.dispose()
+
+
+def test_upgrade_0005_keeps_data_and_drops_old_columns(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0004")
+        conn.execute(
+            text(
+                "INSERT INTO client (id, name, abbreviation, notes, archived, "
+                "created_at) VALUES (1, 'Acme', 'ACME', 'n', 0, '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO message_type (id, name, category, body_mode, "
+                "tracked_as_invoice, amount_field_key, due_date_field_key, "
+                "default_cc, ref_format, ref_scope, archived, created_at) "
+                "VALUES (1, 'Invoice', 'invoice', 'fixed', 1, 'amount', 'due', "
+                "'a@x.com', '{seq}', 'continuous', 0, '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO message_template (id, message_type_id, language, "
+                "is_primary, template_file, subject_template, body_template) "
+                "VALUES (1, 1, 'en', 1, 'old.docx', 'Subj', 'Body')"
+            )
+        )
+        for scope, owner, key in (
+            ("message_type", 1, "amount"),
+            ("project", 0, "site"),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO custom_field_def (scope, owner_id, key, label, "
+                    'field_type, required, "default", options, position) '
+                    f"VALUES ('{scope}', {owner}, '{key}', '{key}', 'text', 0, '', "
+                    "'[]', 0)"
+                )
+            )
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+
+    with engine.connect() as conn:
+        columns = {
+            table: {r[1] for r in conn.execute(text(f"PRAGMA table_info({table})"))}
+            for table in ("message_type", "message_template", "client")
+        }
+        assert not columns["message_type"] & {
+            "category",
+            "body_mode",
+            "amount_field_key",
+            "due_date_field_key",
+        }
+        assert "template_file" not in columns["message_template"]
+        assert "address" in columns["client"]
+
+        mt = conn.execute(
+            text(
+                "SELECT name, tracked_as_invoice, default_cc, ref_format, ref_scope "
+                "FROM message_type"
+            )
+        ).one()
+        assert tuple(mt) == ("Invoice", 1, "a@x.com", "{seq}", "continuous")
+        tpl = conn.execute(
+            text(
+                "SELECT language, subject_template, body_template FROM message_template"
+            )
+        ).one()
+        assert tuple(tpl) == ("en", "Subj", "Body")
+        assert conn.execute(text("SELECT address FROM client")).scalar_one() == ""
+        # only the message-type field definitions are removed
+        assert conn.execute(text("SELECT scope, key FROM custom_field_def")).all() == [
+            ("project", "site")
+        ]
+    engine.dispose()

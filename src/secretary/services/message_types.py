@@ -1,4 +1,5 @@
-"""Message types: what can be sent, in which languages, with which fields."""
+"""Message types: fixed letters (subject and text per language) that share one
+Word letter template per language."""
 
 from __future__ import annotations
 
@@ -16,7 +17,6 @@ from sqlalchemy.orm import Session
 from secretary.db.models import (
     Client,
     Contact,
-    CustomFieldDef,
     MessageTemplate,
     MessageType,
     Project,
@@ -25,33 +25,79 @@ from secretary.db.session import data_dir
 from secretary.services import custom_fields, documents, refs
 from secretary.services.directory import find_duplicate, valid_email
 
-CATEGORIES = {
-    "invoice": "Invoice",
-    "noc": "NOC",
-    "payment_request": "Payment request",
-    "other": "Other",
-}
-BODY_MODES = {
-    "fixed": "Fixed text (not editable when sending)",
-    "editable": "Default text, editable when sending",
-    "free": "Free text typed each time",
-}
 LANGUAGES = {"en": "English", "ar": "Arabic"}
 RTL_LANGUAGES = frozenset({"ar"})
-SCOPE = "message_type"
 NAME_MAX = 200
 MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
+# Inputs that only invoice-type messages have; usable in their subject and text.
+INVOICE_KEYS = frozenset({"amount", "due_date"})
 
 
 def templates_root() -> Path:
     return data_dir() / "templates"
 
 
-def template_path(template: MessageTemplate) -> Path | None:
-    return templates_root() / template.template_file if template.template_file else None
+# ---- the shared letter templates -------------------------------------------------
 
 
-# ---- message types ----------------------------------------------------------
+def letter_path(language: str) -> Path:
+    return templates_root() / f"letter_{language}.docx"
+
+
+def letter_problems(language: str) -> list[str]:
+    """Why the letter template of this language cannot be used (empty = fine)."""
+    name = LANGUAGES.get(language, language)
+    path = letter_path(language)
+    if not path.exists():
+        return [f"{name}: no letter template uploaded (see Settings)."]
+    try:
+        used = documents.docx_variables(path)
+    except documents.RenderError as e:
+        return [f"{name} letter template: {e}"]
+    unknown = used - custom_fields.RESERVED_KEYS - INVOICE_KEYS
+    problems = []
+    if unknown:
+        problems.append(
+            f"{name} letter template uses unknown placeholders: "
+            + ", ".join(sorted(unknown))
+        )
+    if "body" not in used:
+        problems.append(f"{name} letter template has no {{{{ body }}}} placeholder.")
+    return problems
+
+
+def store_letter_template(language: str, content: bytes) -> set[str]:
+    """Save an uploaded .docx as the letter template of this language. Returns
+    the placeholder names it uses so the caller can warn about unknown ones.
+    A bad upload never damages the template that already works."""
+    if language not in LANGUAGES:
+        raise ValueError("Unknown language.")
+    if len(content) > MAX_TEMPLATE_BYTES:
+        raise ValueError("That file is too large (the limit is 10 MB).")
+    try:
+        Document(io.BytesIO(content))  # parses the file; fails if not a real .docx
+    except Exception:  # noqa: BLE001 - python-docx raises several error types
+        raise ValueError("That file is not a valid Word (.docx) document.") from None
+    target = letter_path(language)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle, staged_name = tempfile.mkstemp(dir=target.parent, suffix=".new")
+    staged = Path(staged_name)
+    try:
+        with os.fdopen(handle, "wb") as f:
+            f.write(content)
+        variables = documents.docx_variables(staged)  # rejects broken placeholders
+        try:
+            os.replace(staged, target)
+        except OSError:  # e.g. the file is open in Word or locked by antivirus
+            raise ValueError(
+                "The template file is in use. Close it in Word and try again."
+            ) from None
+    finally:
+        staged.unlink(missing_ok=True)
+    return variables
+
+
+# ---- message types -------------------------------------------------------------
 
 
 def _check_cc(default_cc: str) -> str:
@@ -64,16 +110,12 @@ def _check_cc(default_cc: str) -> str:
     return ", ".join(addresses)
 
 
-def _check_basics(session, name, category, body_mode, exclude_id=None) -> str:
+def _check_name(session, name, exclude_id=None) -> str:
     name = (name or "").strip()
     if not name:
         raise ValueError("Name is required.")
     if len(name) > NAME_MAX:
         raise ValueError(f"Name must be at most {NAME_MAX} characters.")
-    if category not in CATEGORIES:
-        raise ValueError("Unknown category.")
-    if body_mode not in BODY_MODES:
-        raise ValueError("Unknown body mode.")
     if find_duplicate(session, MessageType.name, name, exclude_id=exclude_id):
         raise ValueError(
             f"A message type named '{name}' already exists (it may be archived)."
@@ -84,19 +126,18 @@ def _check_basics(session, name, category, body_mode, exclude_id=None) -> str:
 def create_message_type(
     session: Session,
     name: str,
-    category: str,
-    body_mode: str,
     primary_language: str,
     secondary_language: str = "",
+    tracked_as_invoice: bool = False,
 ) -> MessageType:
-    name = _check_basics(session, name, category, body_mode)
+    name = _check_name(session, name)
     if primary_language not in LANGUAGES:
         raise ValueError("Choose a primary language.")
     if secondary_language and secondary_language not in LANGUAGES:
         raise ValueError("Unknown second language.")
     if secondary_language == primary_language:
         raise ValueError("The second language must differ from the first.")
-    mt = MessageType(name=name, category=category, body_mode=body_mode)
+    mt = MessageType(name=name, tracked_as_invoice=tracked_as_invoice)
     mt.templates.append(MessageTemplate(language=primary_language, is_primary=True))
     if secondary_language:
         mt.templates.append(MessageTemplate(language=secondary_language))
@@ -109,16 +150,14 @@ def update_message_type(
     session: Session,
     mt: MessageType,
     name: str,
-    category: str,
-    body_mode: str,
     default_cc: str,
+    tracked_as_invoice: bool,
 ) -> MessageType:
-    name = _check_basics(session, name, category, body_mode, mt.id)
+    name = _check_name(session, name, mt.id)
     default_cc = _check_cc(default_cc)  # validate everything before changing anything
     mt.name = name
-    mt.category = category
-    mt.body_mode = body_mode
     mt.default_cc = default_cc
+    mt.tracked_as_invoice = tracked_as_invoice
     session.flush()
     return mt
 
@@ -139,7 +178,7 @@ def default_cc_list(mt: MessageType) -> list[str]:
     return [a.strip() for a in mt.default_cc.split(",") if a.strip()]
 
 
-# ---- languages and templates ------------------------------------------------
+# ---- languages and texts -------------------------------------------------------
 
 
 def add_secondary_language(session: Session, mt: MessageType, language: str):
@@ -164,93 +203,12 @@ def update_template_texts(
     session.flush()
 
 
-def store_template_file(
-    session: Session, template: MessageTemplate, content: bytes
-) -> set[str]:
-    """Save an uploaded .docx for this language. Returns the placeholder names
-    the file uses so the caller can warn about unknown ones."""
-    if len(content) > MAX_TEMPLATE_BYTES:
-        raise ValueError("That file is too large (the limit is 10 MB).")
-    try:
-        Document(io.BytesIO(content))  # parses the file; fails if not a real .docx
-    except Exception:  # noqa: BLE001 - python-docx raises several error types
-        raise ValueError("That file is not a valid Word (.docx) document.") from None
-    relative = f"{template.message_type_id}/{template.language}.docx"
-    target = templates_root() / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # Check the new file under a temporary name, so a bad upload can never
-    # damage the template that already works.
-    handle, staged_name = tempfile.mkstemp(dir=target.parent, suffix=".new")
-    staged = Path(staged_name)
-    try:
-        with os.fdopen(handle, "wb") as f:
-            f.write(content)
-        variables = documents.docx_variables(staged)
-        template.template_file = relative
-        session.flush()
-        try:
-            os.replace(staged, target)
-        except OSError:  # e.g. the file is open in Word or locked by antivirus
-            raise ValueError(
-                "The template file is in use. Close it in Word and try again."
-            ) from None
-    finally:
-        staged.unlink(missing_ok=True)
-    return variables
-
-
 def set_ref_format(
     session: Session, mt: MessageType, ref_format: str, scope: str
 ) -> None:
     ref_format = refs.validate_format(ref_format, scope)
     mt.ref_format = ref_format
     mt.ref_scope = scope
-    session.flush()
-
-
-# ---- fields and invoice tracking -------------------------------------------
-
-
-def list_fields(session: Session, mt: MessageType) -> list[CustomFieldDef]:
-    return custom_fields.list_definitions(session, SCOPE, mt.id)
-
-
-def add_field(session: Session, mt: MessageType, label: str, field_type: str, **kw):
-    return custom_fields.create_definition(
-        session, SCOPE, label, field_type, owner_id=mt.id, **kw
-    )
-
-
-def delete_field(session: Session, mt: MessageType, definition: CustomFieldDef):
-    if definition.key in (mt.amount_field_key, mt.due_date_field_key):
-        raise ValueError(
-            "This field is used for invoice tracking. Change the tracking setup first."
-        )
-    custom_fields.delete_definition(session, definition)
-
-
-def set_invoice_tracking(
-    session: Session,
-    mt: MessageType,
-    enabled: bool,
-    amount_key: str = "",
-    due_date_key: str = "",
-) -> None:
-    if not enabled:
-        mt.tracked_as_invoice = False
-        mt.amount_field_key = mt.due_date_field_key = ""
-        session.flush()
-        return
-    fields = {f.key: f for f in list_fields(session, mt)}
-    if amount_key not in fields or fields[amount_key].field_type != "number":
-        raise ValueError("Choose a Number field as the invoice amount.")
-    if due_date_key and (
-        due_date_key not in fields or fields[due_date_key].field_type != "date"
-    ):
-        raise ValueError("The due date must be a Date field.")
-    mt.tracked_as_invoice = True
-    mt.amount_field_key = amount_key
-    mt.due_date_field_key = due_date_key
     session.flush()
 
 
@@ -267,19 +225,23 @@ class SampleRender:
 def render_sample(
     session: Session, mt: MessageType, template: MessageTemplate, out_dir: Path
 ) -> SampleRender:
-    """Render one language with fake data so the admin can check a template.
+    """Render one language with fake data so the admin can check the letter.
     Raises RenderError for template problems; a PDF failure is reported in
     the result instead, so the Word output is still available."""
-    path = template_path(template)
-    if path is None or not path.exists():
-        raise documents.RenderError("Upload a Word template for this language first.")
-    params = {f.key: documents.sample_value(f) for f in list_fields(session, mt)}
+    path = letter_path(template.language)
+    if not path.exists():
+        raise documents.RenderError("Upload a letter template for this language first.")
+    params = (
+        {"amount": "1000", "due_date": dt.date.today().isoformat()}
+        if mt.tracked_as_invoice
+        else {}
+    )
     project_values = {
         f.key: documents.sample_value(f)
         for f in custom_fields.list_definitions(session, "project")
     }
     context = documents.build_context(
-        Client(name="Sample Client Co.", abbreviation="SAMPLE"),
+        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
         Project(
             name="Sample Project", code="SP-01", notes="", custom_values=project_values
         ),
@@ -300,38 +262,24 @@ def render_sample(
 # ---- checks -----------------------------------------------------------------
 
 
-def allowed_placeholders(session: Session, mt: MessageType) -> set[str]:
-    return set(custom_fields.RESERVED_KEYS) | {f.key for f in list_fields(session, mt)}
+def allowed_placeholders(mt: MessageType) -> set[str]:
+    """Names usable in the subject and text of this message type."""
+    names = set(custom_fields.RESERVED_KEYS)
+    return names | INVOICE_KEYS if mt.tracked_as_invoice else names
 
 
-def check_template(
-    session: Session, mt: MessageType, template: MessageTemplate
-) -> list[str]:
+def check_template(mt: MessageType, template: MessageTemplate) -> list[str]:
     """Problems that would stop one language of a message type from being sent."""
-    problems: list[str] = []
-    allowed = allowed_placeholders(session, mt)
     lang = LANGUAGES.get(template.language, template.language)
-    path = template_path(template)
-    if path is None or not path.exists():
-        problems.append(f"{lang}: no Word template uploaded.")
-    else:
-        try:
-            unknown = documents.docx_variables(path) - allowed
-        except documents.RenderError as e:
-            problems.append(f"{lang}: {e}")
-        else:
-            if unknown:
-                problems.append(
-                    f"{lang}: the Word file uses unknown placeholders: "
-                    + ", ".join(sorted(unknown))
-                )
+    problems = letter_problems(template.language)
     if not template.subject_template.strip():
-        problems.append(f"{lang}: the email subject is empty.")
-    if not template.body_template.strip() and mt.body_mode != "free":
-        problems.append(f"{lang}: the email body text is empty.")
+        problems.append(f"{lang}: the subject is empty.")
+    if not template.body_template.strip():
+        problems.append(f"{lang}: the text is empty.")
+    allowed = allowed_placeholders(mt)
     for label, text in (
         ("subject", template.subject_template),
-        ("body", template.body_template),
+        ("text", template.body_template),
     ):
         try:
             unknown = documents.text_variables(text) - allowed
@@ -346,11 +294,11 @@ def check_template(
     return problems
 
 
-def check_message_type(session: Session, mt: MessageType) -> list[str]:
+def check_message_type(mt: MessageType) -> list[str]:
     """Problems with any language of this message type. Empty = all ready."""
-    return [p for t in mt.templates for p in check_template(session, mt, t)]
+    return [p for t in mt.templates for p in check_template(mt, t)]
 
 
-def ready_languages(session: Session, mt: MessageType) -> list[str]:
+def ready_languages(mt: MessageType) -> list[str]:
     """Languages that can be sent today (one working language is enough)."""
-    return [t.language for t in mt.templates if not check_template(session, mt, t)]
+    return [t.language for t in mt.templates if not check_template(mt, t)]

@@ -1,4 +1,4 @@
-"""Generate FAKE sample Word templates (English and Arabic) for tests and demos.
+"""Generate FAKE sample Word letter templates (English and Arabic) for tests and demos.
 
 Run:  uv run python examples/make_sample_templates.py
 
@@ -21,11 +21,10 @@ EN = {
         "Date: {{ date_long }}",
         "To: {{ contact.name }}, {{ contact.role }}",
         "{{ client.name }}",
+        "{{ client.address }}",
         "Subject: {{ subject }}",
         "Project: {{ project.name }} ({{ project.code }})",
         "{{ body }}",
-        "Work covered: {{ work_description }}",
-        "Valid until: {{ valid_until }}",
         "Yours faithfully,",
         "Sample Subcontractor LLC",
         "[ company stamp goes here ]",
@@ -38,11 +37,10 @@ AR = {
         "التاريخ: {{ date_long }}",
         "إلى: {{ contact.name }}، {{ contact.role }}",
         "{{ client.name }}",
+        "{{ client.address }}",
         "الموضوع: {{ subject }}",
         "المشروع: {{ project.name }} ({{ project.code }})",
         "{{ body }}",
-        "نطاق العمل: {{ work_description }}",
-        "صالح حتى: {{ valid_until }}",
         "وتفضلوا بقبول فائق الاحترام،",
         "شركة المقاول من الباطن",
         "[ مكان ختم الشركة ]",
@@ -87,7 +85,7 @@ def make(path: Path, content: dict, rtl: bool) -> None:
 
 
 def make_samples(out: Path = OUT) -> tuple[Path, Path]:
-    en, ar = out / "sample_noc_en.docx", out / "sample_noc_ar.docx"
+    en, ar = out / "letter_en.docx", out / "letter_ar.docx"
     make(en, EN, rtl=False)
     make(ar, AR, rtl=True)
     return en, ar

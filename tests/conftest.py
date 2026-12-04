@@ -1,4 +1,5 @@
 import socket
+from pathlib import Path
 
 import pytest
 from aiosmtpd.controller import Controller
@@ -63,3 +64,16 @@ def smtp_server():
     controller.start()
     yield handler, port
     controller.stop()
+
+
+SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
+
+
+def install_letters(*languages: str) -> None:
+    """Upload the fake sample letter templates (needs SECRETARY_DATA_DIR set)."""
+    from secretary.services import message_types as mts
+
+    for language in languages or ("en", "ar"):
+        mts.store_letter_template(
+            language, (SAMPLES / f"letter_{language}.docx").read_bytes()
+        )

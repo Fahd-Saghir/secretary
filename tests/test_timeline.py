@@ -14,8 +14,8 @@ def world(session):
     tower = directory.create_project(session, client, "Tower")
     mall = directory.create_project(session, client, "Mall")
     foreign = directory.create_project(session, other, "Park")
-    noc = mts.create_message_type(session, "NOC", "noc", "free", "en")
-    pay = mts.create_message_type(session, "Payment", "payment_request", "free", "en")
+    noc = mts.create_message_type(session, "NOC", "en")
+    pay = mts.create_message_type(session, "Payment", "en")
     return client, tower, mall, foreign, noc, pay
 
 
