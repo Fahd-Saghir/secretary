@@ -78,7 +78,13 @@ def show_document_details(doc: Document) -> None:
     st.text(doc.body)
     for label, relative, mime in (
         ("Download PDF", doc.pdf_file, "application/pdf"),
-        ("Download Word file", doc.docx_file, "application/octet-stream"),
+        (
+            "Download HTML file"
+            if doc.docx_file.endswith(".html")
+            else "Download Word file",
+            doc.docx_file,
+            "application/octet-stream",
+        ),
     ):
         path = archive.absolute(relative)
         if relative and path.exists():

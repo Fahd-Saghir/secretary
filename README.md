@@ -64,3 +64,12 @@ uv run ruff format .
 
 ## Data and privacy
 All data stays local. The database, archive, backups and real templates are git-ignored and must never be committed. Only fake sample templates belong in `examples/`.
+
+## Running on a server (Docker)
+No Word is needed there: upload an **HTML** letter per language in Settings (images embedded in the file) and PDFs are made with WeasyPrint.
+
+```
+echo SECRETARY_SMTP_PASSWORD=your-app-password > .env
+docker compose up -d --build
+```
+Open http://<server>:8501. Data lives in the `secretary-data` volume; set the backup folder to `/backups` in Settings.

@@ -131,8 +131,9 @@ if backup_folder:
 # ---- letter templates --------------------------------------------------------
 st.subheader("Letter templates")
 st.caption(
-    "One Word file per language holds the letterhead, stamp and layout shared by "
-    "every message type. Put these placeholders in it: `{{ ref }}`, "
+    "One Word (.docx) or HTML file per language holds the letterhead, stamp and "
+    "layout shared by every message type. HTML needs no Word and is the one to use "
+    "on a server; keep images inside the file. Put these placeholders in it: `{{ ref }}`, "
     "`{{ date_iso }}`, `{{ client.name }}`, `{{ client.address }}`, "
     "`{{ contact.name }}`, `{{ contact.role }}`, `{{ project.name }}`, "
     "`{{ subject }}` and `{{ body }}`."
@@ -148,8 +149,8 @@ for code, language in mts.LANGUAGES.items():
         else:
             st.info("Not uploaded. Needed only if a message type uses this language.")
         upload = st.file_uploader(
-            f"{language} letter (.docx)",
-            type=["docx"],
+            f"{language} letter (.docx or .html)",
+            type=["docx", "html"],
             key=f"letter_{code}",
             label_visibility="collapsed",
         )
@@ -157,7 +158,13 @@ for code, language in mts.LANGUAGES.items():
             "Use this file", key=f"letter_use_{code}", type="primary"
         ):
             try:
-                used = mts.store_letter_template(code, upload.getvalue())
+                used = mts.store_letter_template(
+                    code,
+                    upload.getvalue(),
+                    "html"
+                    if upload.name.lower().endswith((".html", ".htm"))
+                    else "docx",
+                )
             except ValueError as e:
                 st.error(str(e))
             else:

@@ -212,15 +212,14 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     settings.validate()
     if not smtp.get_password(settings.login):
         raise smtp.MissingPasswordError(smtp.credential_hint(settings.login))
-    if not documents.word_available():
-        raise documents.RenderError(
-            "Microsoft Word is required to create PDFs but was not found."
-        )
-    # Dry run, including the Word fill: problems found now cost no ref number.
+    letter = mts.letter_path(draft.language)
+    if not documents.pdf_engine_available(letter):
+        raise documents.RenderError(documents.pdf_engine_missing_message(letter))
+    # Dry run, including the letter fill: problems found now cost no ref number.
     trial = render(session, draft, suggested_ref(session, draft))
     with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
-        documents.render_docx(
-            mts.letter_path(draft.language), trial.context, Path(tmp) / "dry.docx"
+        documents.render_source(
+            letter, trial.context, Path(tmp) / ("dry" + letter.suffix)
         )
     if not allow_duplicate:
         _check_not_duplicate(session, draft, trial)
@@ -232,7 +231,11 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         session.rollback()  # never leave a reserved number half-applied
         raise
     docx_file, pdf_file = archive.relative_paths(
-        draft.client.name, draft.project.name, draft.date, ref
+        draft.client.name,
+        draft.project.name,
+        draft.date,
+        ref,
+        letter.suffix.lstrip("."),
     )
     doc = Document(
         ref=ref,

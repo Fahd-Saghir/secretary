@@ -512,3 +512,34 @@ def test_amount_in_the_text_is_refused_for_non_invoice_types(session, setup):
     draft.message_type.templates[0].body_template = "Pay {{ amount }}"
     with pytest.raises(ValueError, match="unknown placeholders: amount"):
         sending.render(session, draft, "R")
+
+
+def test_html_letter_sends_without_word(session, setup, monkeypatch):
+    handler, draft = setup
+    monkeypatch.setattr(documents, "word_available", lambda: False)
+    monkeypatch.setattr(documents, "html_pdf_available", lambda: True)
+
+    def fake_html_pdf(html_path, pdf_path):
+        Path(pdf_path).write_bytes(b"%PDF-1.4 fake")
+        return Path(pdf_path)
+
+    monkeypatch.setattr(documents, "html_to_pdf", fake_html_pdf)
+    mts.store_letter_template(
+        "en",
+        b"<p>{{ ref }}</p><h1>{{ subject }}</h1><div>{{ body }}</div>",
+        "html",
+    )
+    doc = sending.send(session, draft)
+    assert doc.status == "sent"
+    assert doc.docx_file.endswith(".html")
+    html = archive.absolute(doc.docx_file).read_text(encoding="utf-8")
+    assert doc.ref in html and "Dear Sam Carter" in html
+    assert len(handler.envelopes) == 1
+
+
+def test_html_letter_needs_the_pdf_engine(session, setup, monkeypatch):
+    _, draft = setup
+    monkeypatch.setattr(documents, "html_pdf_available", lambda: False)
+    mts.store_letter_template("en", b"<div>{{ body }}</div>", "html")
+    with pytest.raises(documents.RenderError, match="WeasyPrint"):
+        sending.send(session, draft)

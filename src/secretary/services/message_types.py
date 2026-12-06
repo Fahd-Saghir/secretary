@@ -41,7 +41,23 @@ def templates_root() -> Path:
 
 
 def letter_path(language: str) -> Path:
-    return templates_root() / f"letter_{language}.docx"
+    """The letter template in use for this language: an HTML file if one was
+    uploaded, otherwise the Word file (which may not exist yet)."""
+    root = templates_root()
+    for suffix in (".html", ".docx"):
+        path = root / f"letter_{language}{suffix}"
+        if path.exists():
+            return path
+    return root / f"letter_{language}.docx"
+
+
+def letter_variables(path: Path) -> set[str]:
+    if documents.is_html(path):
+        try:
+            return documents.html_variables(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as e:
+            raise documents.RenderError(f"The HTML file could not be read: {e}") from e
+    return documents.docx_variables(path)
 
 
 def letter_problems(language: str) -> list[str]:
@@ -51,7 +67,7 @@ def letter_problems(language: str) -> list[str]:
     if not path.exists():
         return [f"{name}: no letter template uploaded (see Settings)."]
     try:
-        used = documents.docx_variables(path)
+        used = letter_variables(path)
     except documents.RenderError as e:
         return [f"{name} letter template: {e}"]
     unknown = used - custom_fields.RESERVED_KEYS - INVOICE_KEYS
@@ -66,32 +82,53 @@ def letter_problems(language: str) -> list[str]:
     return problems
 
 
-def store_letter_template(language: str, content: bytes) -> set[str]:
-    """Save an uploaded .docx as the letter template of this language. Returns
-    the placeholder names it uses so the caller can warn about unknown ones.
-    A bad upload never damages the template that already works."""
+def store_letter_template(
+    language: str, content: bytes, kind: str = "docx"
+) -> set[str]:
+    """Save an uploaded .docx or .html as the letter template of this language
+    (replacing the other kind). Returns the placeholder names it uses so the
+    caller can warn about unknown ones. A bad upload never damages the template
+    that already works."""
     if language not in LANGUAGES:
         raise ValueError("Unknown language.")
+    if kind not in ("docx", "html"):
+        raise ValueError("The letter must be a .docx or .html file.")
     if len(content) > MAX_TEMPLATE_BYTES:
         raise ValueError("That file is too large (the limit is 10 MB).")
-    try:
-        Document(io.BytesIO(content))  # parses the file; fails if not a real .docx
-    except Exception:  # noqa: BLE001 - python-docx raises several error types
-        raise ValueError("That file is not a valid Word (.docx) document.") from None
-    target = letter_path(language)
+    if kind == "docx":
+        try:
+            Document(io.BytesIO(content))  # fails if not a real .docx
+        except Exception:  # noqa: BLE001 - python-docx raises several error types
+            raise ValueError(
+                "That file is not a valid Word (.docx) document."
+            ) from None
+    else:
+        try:
+            content.decode("utf-8")
+        except UnicodeError:
+            raise ValueError("The HTML file must be saved as UTF-8.") from None
+    target = templates_root() / f"letter_{language}.{kind}"
     target.parent.mkdir(parents=True, exist_ok=True)
     handle, staged_name = tempfile.mkstemp(dir=target.parent, suffix=".new")
     staged = Path(staged_name)
     try:
         with os.fdopen(handle, "wb") as f:
             f.write(content)
-        variables = documents.docx_variables(staged)  # rejects broken placeholders
+        if kind == "html":  # rejects broken placeholders
+            variables = documents.html_variables(content.decode("utf-8"))
+        else:
+            variables = documents.docx_variables(staged)
         try:
             os.replace(staged, target)
         except OSError:  # e.g. the file is open in Word or locked by antivirus
             raise ValueError(
                 "The template file is in use. Close it in Word and try again."
             ) from None
+        other = (
+            templates_root()
+            / f"letter_{language}.{'docx' if kind == 'html' else 'html'}"
+        )
+        other.unlink(missing_ok=True)  # one letter per language, never two
     finally:
         staged.unlink(missing_ok=True)
     return variables
