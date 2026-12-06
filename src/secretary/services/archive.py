@@ -30,12 +30,16 @@ def safe_name(text: str) -> str:
 
 
 def relative_paths(
-    client_name: str, project_name: str, date: dt.date, ref: str
+    client_name: str,
+    project_name: str,
+    date: dt.date,
+    ref: str,
+    source_ext: str = "docx",
 ) -> tuple[str, str]:
-    """(docx, pdf) paths relative to the archive root, with forward slashes."""
+    """(letter source, pdf) paths relative to the archive root, with forward slashes."""
     folder = "/".join([safe_name(client_name), safe_name(project_name), str(date.year)])
     stem = safe_name(ref)
-    return f"{folder}/{stem}.docx", f"{folder}/{stem}.pdf"
+    return f"{folder}/{stem}.{source_ext}", f"{folder}/{stem}.pdf"
 
 
 def absolute(relative: str) -> Path:

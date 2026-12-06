@@ -127,3 +127,10 @@ def test_damaged_port_setting_falls_back_to_default(session):
     session.add(Setting(key="smtp.port", value="abc"))
     session.flush()
     assert load_smtp(session).port == 465
+
+
+def test_password_from_environment_wins(monkeypatch):
+    monkeypatch.setenv("SECRETARY_SMTP_PASSWORD", "from-env")
+    assert smtp.get_password("me@test.com") == "from-env"
+    assert smtp.password_is_set("me@test.com")
+    assert smtp.get_password("") is None

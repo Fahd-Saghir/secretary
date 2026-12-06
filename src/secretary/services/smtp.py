@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -46,6 +47,9 @@ class SmtpUncertainError(RuntimeError):
 def get_password(login: str) -> str | None:
     if not login:
         return None
+    from_env = os.environ.get("SECRETARY_SMTP_PASSWORD")  # servers / Docker
+    if from_env:
+        return from_env
     try:
         return keyring.get_password(KEYRING_SERVICE, login)
     except KeyringError as e:

@@ -15,6 +15,10 @@ dependencies = [
     "streamlit>=1.68.0",
 ]
 
+[project.optional-dependencies]
+# HTML letters to PDF without Word (servers, Docker). Needs Pango on the system.
+html = ["weasyprint>=63"]
+
 [project.scripts]
 secretary = "secretary.cli:main"
 

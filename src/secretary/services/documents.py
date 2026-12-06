@@ -13,6 +13,7 @@ from pathlib import Path
 from docxtpl import DocxTemplate, Listing
 from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError, meta
 from jinja2.sandbox import SandboxedEnvironment
+from markupsafe import Markup, escape
 
 from secretary.db.models import Client, Contact, CustomFieldDef, Project
 
@@ -25,6 +26,8 @@ _WD_FORMAT_PDF = 17  # Word's wdFormatPDF
 PDF_TIMEOUT_SECONDS = 120
 
 _env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+_html_env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=True)
+HTML_SUFFIXES = (".html", ".htm")
 
 
 def _contact_dict(contact: Contact | None) -> dict:
@@ -283,6 +286,93 @@ def convert_to_pdf(
     return pdf_path
 
 
+# ---- HTML letters (no Word needed; used on servers) -----------------------------
+
+
+def is_html(path: Path | str) -> bool:
+    return Path(path).suffix.lower() in HTML_SUFFIXES
+
+
+def html_variables(source: str) -> set[str]:
+    """Top-level placeholder names used in an HTML letter."""
+    try:
+        return meta.find_undeclared_variables(_html_env.parse(source))
+    except TemplateSyntaxError as e:
+        raise RenderError(
+            f"Placeholder syntax error in the HTML file: {e.message}"
+        ) from None
+
+
+def render_html(template_path: Path | str, context: dict, out_path: Path | str) -> Path:
+    """Fill an HTML letter and save it. Values are escaped; line breaks become <br>."""
+    values = {
+        k: Markup(escape(v).replace("\n", Markup("<br>")))
+        if isinstance(v, str) and "\n" in v
+        else v
+        for k, v in context.items()
+    }
+    try:
+        source = Path(template_path).read_text(encoding="utf-8")
+        html = _html_env.from_string(source).render(values)
+    except UndefinedError as e:
+        raise RenderError(
+            f"Unknown placeholder in the HTML file: {e.message}"
+        ) from None
+    except TemplateSyntaxError as e:
+        raise RenderError(
+            f"Placeholder syntax error in the HTML file: {e.message}"
+        ) from None
+    except Exception as e:  # noqa: BLE001 - e.g. blocked expressions, bad encoding
+        raise RenderError(f"The HTML file could not be filled in: {e}") from None
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html, encoding="utf-8")
+    return out_path
+
+
+def html_pdf_available() -> bool:
+    """True when WeasyPrint (and the system libraries it needs) can be loaded."""
+    try:
+        import weasyprint  # noqa: F401
+    except (ImportError, OSError):
+        return False
+    return True
+
+
+def html_to_pdf(html_path: Path | str, pdf_path: Path | str) -> Path:
+    if not html_pdf_available():
+        raise RenderError(
+            "The HTML-to-PDF engine (WeasyPrint) is not installed on this computer."
+        )
+    import weasyprint
+
+    pdf_path = Path(pdf_path)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.unlink(missing_ok=True)
+    try:
+        weasyprint.HTML(filename=str(html_path)).write_pdf(str(pdf_path))
+    except Exception as e:  # noqa: BLE001 - report plainly, keep the HTML file
+        raise RenderError(f"The PDF could not be created: {e}") from None
+    return pdf_path
+
+
+def pdf_engine_available(template_path: Path | str) -> bool:
+    return html_pdf_available() if is_html(template_path) else word_available()
+
+
+def pdf_engine_missing_message(template_path: Path | str) -> str:
+    if is_html(template_path):
+        return "The HTML-to-PDF engine (WeasyPrint) is not installed on this computer."
+    return "Microsoft Word is required to create PDFs but was not found."
+
+
+def render_source(template_path: Path | str, context: dict, out_path: Path | str):
+    """Fill the letter template (Word or HTML, by file type)."""
+    if is_html(template_path):
+        return render_html(template_path, context, out_path)
+    return render_docx(template_path, context, out_path)
+
+
 @dataclass
 class RenderedFiles:
     docx_path: Path
@@ -296,10 +386,13 @@ def render_files(
     """Fill the Word template and convert it to PDF. A Word problem is reported
     in `pdf_error` so the Word file is still available; template problems
     raise RenderError."""
-    docx_path = render_docx(template_path, context, out_dir / f"{stem}.docx")
+    html = is_html(template_path)
+    suffix = ".html" if html else ".docx"
+    docx_path = render_source(template_path, context, out_dir / f"{stem}{suffix}")
     result = RenderedFiles(docx_path, None)
     try:
-        result.pdf_path = convert_to_pdf(docx_path, out_dir / f"{stem}.pdf")
+        convert = html_to_pdf if html else convert_to_pdf
+        result.pdf_path = convert(docx_path, out_dir / f"{stem}.pdf")
     except RenderError as e:
         result.pdf_error = str(e)
     return result

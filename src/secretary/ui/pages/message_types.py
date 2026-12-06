@@ -201,9 +201,9 @@ with db() as session:
                     st.text(result.body)
                     d1, d2 = st.columns(2)
                     d1.download_button(
-                        "Download Word file",
+                        f"Download {files.docx_path.suffix[1:].upper()} file",
                         docx_bytes,
-                        file_name="test.docx",
+                        file_name=files.docx_path.name,
                         key=f"dl_docx_{template.id}",
                     )
                     if pdf_bytes:
