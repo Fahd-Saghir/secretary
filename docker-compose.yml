@@ -1,0 +1,15 @@
+services:
+  secretary:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      # Gmail app password or SMTP password; read instead of the Windows keyring
+      SECRETARY_SMTP_PASSWORD: ${SECRETARY_SMTP_PASSWORD}
+    volumes:
+      - secretary-data:/data      # database, letters, archive, templates
+      - ./backups:/backups        # set the backup folder to /backups in Settings
+
+volumes:
+  secretary-data:
