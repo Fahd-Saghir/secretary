@@ -11,9 +11,9 @@ from secretary.services import message_types as mts
 def world(session):
     client = directory.create_client(session, "Acme", "ACME")
     other = directory.create_client(session, "Beta", "BETA")
-    tower = directory.create_project(session, client, "Tower")
-    mall = directory.create_project(session, client, "Mall")
-    foreign = directory.create_project(session, other, "Park")
+    tower = directory.create_project(session, client, "Tower", "R18")
+    mall = directory.create_project(session, client, "Mall", "R19")
+    foreign = directory.create_project(session, other, "Park", "P1")
     noc = mts.create_message_type(session, "NOC", "en")
     pay = mts.create_message_type(session, "Payment", "en")
     return client, tower, mall, foreign, noc, pay
@@ -63,6 +63,9 @@ def test_filters(session, world):
 
 def test_project_header_lists_filled_fields_only(session, world):
     _, tower, *_ = world
-    assert timeline.project_header(session, tower) == [("Status", tower.status)]
+    assert timeline.project_header(session, tower) == [
+        ("Code", "R18"),
+        ("Status", tower.status),
+    ]
     tower.code = "T-1"
     assert timeline.project_header(session, tower)[0] == ("Code", "T-1")

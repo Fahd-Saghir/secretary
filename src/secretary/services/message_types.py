@@ -22,7 +22,7 @@ from secretary.db.models import (
     Project,
 )
 from secretary.db.session import data_dir
-from secretary.services import custom_fields, documents, refs
+from secretary.services import custom_fields, documents
 from secretary.services.directory import find_duplicate, valid_email
 
 LANGUAGES = {"en": "English", "ar": "Arabic"}
@@ -80,6 +80,18 @@ def letter_problems(language: str) -> list[str]:
     if "body" not in used:
         problems.append(f"{name} letter template has no {{{{ body }}}} placeholder.")
     return problems
+
+
+def has_stamp_switch(language: str) -> bool:
+    """True when the letter template uses {{ official }}, so the Official /
+    Unofficial choice can hide the stamp. Without it the stamp is always shown."""
+    path = letter_path(language)
+    if not path.exists():
+        return True  # nothing to warn about yet
+    try:
+        return "official" in letter_variables(path)
+    except documents.RenderError:
+        return True  # reported elsewhere
 
 
 def store_letter_template(
@@ -237,15 +249,6 @@ def update_template_texts(
     documents.text_variables(body)
     template.subject_template = subject
     template.body_template = body
-    session.flush()
-
-
-def set_ref_format(
-    session: Session, mt: MessageType, ref_format: str, scope: str
-) -> None:
-    ref_format = refs.validate_format(ref_format, scope)
-    mt.ref_format = ref_format
-    mt.ref_scope = scope
     session.flush()
 
 

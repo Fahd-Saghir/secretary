@@ -44,7 +44,7 @@ def _build(tmp_path, monkeypatch, smtp_server, invoice):
             ),
         )
         client = directory.create_client(s, "Acme")
-        directory.create_project(s, client, "Tower")
+        directory.create_project(s, client, "Tower", "R18")
         directory.create_contact(s, client, "Sam Carter", "sam@x.com")
         mt = mts.create_message_type(s, "NOC", "en", tracked_as_invoice=invoice)
         mts.update_template_texts(
@@ -85,7 +85,7 @@ def _send_once(handler):
 
     next(b for b in at.button if b.label == "Send").click().run()
     assert not at.exception and not at.error
-    assert any("Reference 01-0001" in s.value for s in at.success)
+    assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
 
 
@@ -129,7 +129,7 @@ def test_plain_type_has_no_amount_input(plain_data):
     assert len(at.date_input) == 1  # only the letter date
     next(b for b in at.button if b.label == "Send").click().run()
     assert not at.exception and not at.error
-    assert any("Reference 01-0001" in s.value for s in at.success)
+    assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
 
 
@@ -145,7 +145,7 @@ def test_send_log_shows_the_sent_message(app_data):
     _send_once(handler)
     at = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
     assert not at.exception
-    assert at.dataframe[0].value.iloc[0]["Ref"] == "01-0001"
+    assert at.dataframe[0].value.iloc[0]["Ref"] == "SRM/R18/001"
 
 
 def test_invoice_dashboard_and_marking_paid(app_data):

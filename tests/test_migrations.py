@@ -131,3 +131,49 @@ def test_upgrade_0005_keeps_data_and_drops_old_columns(tmp_path):
             ("project", "site")
         ]
     engine.dispose()
+
+
+def test_upgrade_0006_adds_project_counter_and_official_flag(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0005")
+        conn.execute(
+            text(
+                "INSERT INTO client (id, name, abbreviation, notes, address, archived,"
+                " created_at) VALUES (1, 'Acme', 'ACME', '', '', 0, '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO message_type (id, name, tracked_as_invoice, default_cc, "
+                "ref_format, ref_scope, archived, created_at) "
+                "VALUES (1, 'NOC', 0, '', '', 'continuous', 0, '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO project (id, client_id, name, code, notes, status, "
+                "custom_values, archived, created_at) "
+                "VALUES (1, 1, 'Tower', 'R18', '', 'active', '{}', 0, '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO document (id, ref, message_type_id, client_id, "
+                "project_id, language, doc_date, params, subject, body, "
+                "to_addresses, cc_addresses, bcc_address, status, error, docx_file, "
+                "pdf_file, created_at) VALUES (1, '01-0001', 1, 1, 1, 'en', "
+                "'2026-01-01', '{}', '', '', '[]', '[]', '', 'sent', '', '', '', "
+                "'2026-01-01')"
+            )
+        )
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT official FROM document")).scalar() == 1
+        assert (
+            conn.execute(text("SELECT count(*) FROM project_ref_sequence")).scalar()
+            == 0
+        )
+
+    engine.dispose()

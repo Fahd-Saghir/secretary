@@ -25,7 +25,7 @@ with db() as session:
     # ---- who -----------------------------------------------------------------
     clients = directory.list_clients(session)
     if not clients:
-        st.info("Add a client first under **Clients and contacts**.")
+        st.info("Add a client first under **Clients and projects**.")
         st.stop()
     client_names = {c.id: c.name for c in clients}
     client = next(
@@ -62,7 +62,7 @@ with db() as session:
                     st.error(str(e))
         with project_tab, st.form(f"quick_project_{client.id}", clear_on_submit=True):
             p_name = st.text_input("Project name")
-            p_code = st.text_input("Code (optional)")
+            p_code = st.text_input("Project code (used in the reference number)")
             p_values = {
                 d.key: render_custom_field(d, key=f"quick_{client.id}")
                 for d in custom_fields.list_definitions(session, "project")
@@ -140,6 +140,17 @@ with db() as session:
             key=f"send_lang_{mt.id}_{default_language}",
         )
     date = col4.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
+    official = st.radio(
+        "Letter",
+        ["Official (with stamp)", "Unofficial (no stamp)"],
+        horizontal=True,
+        key="send_official",
+    ).startswith("Official")
+    if official and not mts.has_stamp_switch(language):
+        st.caption(
+            "The letter template has no stamp switch, so the stamp is always shown. "
+            "See Settings > Letter templates."
+        )
 
     params = {}
     if mt.tracked_as_invoice:
@@ -169,6 +180,7 @@ with db() as session:
         date=date,
         cc=cc,
         params=params,
+        official=official,
     )
     try:
         suggested_ref = sending.suggested_ref(session, draft)

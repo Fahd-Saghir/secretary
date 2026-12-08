@@ -2,15 +2,20 @@ import streamlit as st
 
 st.set_page_config(page_title="Secretary", page_icon="✉️", layout="wide")
 
-pages = [
-    st.Page("pages/send.py", title="Send", icon="✉️", default=True),
-    st.Page("pages/timeline.py", title="Timeline", icon="🕘"),
-    st.Page("pages/send_log.py", title="Send log", icon="📜"),
-    st.Page("pages/invoices.py", title="Invoices", icon="💰"),
-    st.Page("pages/clients.py", title="Clients and contacts", icon="🏢"),
-    st.Page("pages/projects.py", title="Projects", icon="📁"),
-    st.Page("pages/project_fields.py", title="Project fields", icon="🧩"),
-    st.Page("pages/message_types.py", title="Message types", icon="📨"),
-    st.Page("pages/settings.py", title="Settings", icon="⚙️"),
-]
+pages = {
+    "Write": [
+        st.Page("pages/send.py", title="Send a letter", icon="✉️", default=True),
+    ],
+    "History": [
+        st.Page("pages/timeline.py", title="Timeline", icon="🕘"),
+        st.Page("pages/send_log.py", title="Send log", icon="📜"),
+        st.Page("pages/invoices.py", title="Invoices", icon="💰"),
+    ],
+    "Set up": [
+        st.Page("pages/clients.py", title="Clients and projects", icon="🏢"),
+        st.Page("pages/message_types.py", title="Message types", icon="📨"),
+        st.Page("pages/project_fields.py", title="Project fields", icon="🧩"),
+        st.Page("pages/settings.py", title="Settings", icon="⚙️"),
+    ],
+}
 st.navigation(pages).run()

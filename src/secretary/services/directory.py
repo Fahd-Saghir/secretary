@@ -1,6 +1,6 @@
 """Clients, contacts and projects: create, edit, list, archive.
 
-Records are archived rather than deleted so history stays intact.
+Records that were ever sent to can only be archived; unused ones can be deleted.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from secretary.db.models import Client, Contact, Project
+from secretary.db.models import Client, Contact, Document, Project
 from secretary.services import custom_fields
 from secretary.services.refs import ABBREVIATION_RE
 
@@ -310,6 +310,48 @@ def list_projects(
     if not include_archived:
         stmt = stmt.where(Project.archived.is_(False))
     return list(session.scalars(stmt))
+
+
+# ---- deleting ---------------------------------------------------------------
+
+
+def sent_count(session: Session, record: Client | Project) -> int:
+    """How many send attempts (including failed ones) mention this record."""
+    column = Document.client_id if isinstance(record, Client) else Document.project_id
+    return session.scalar(
+        select(func.count()).select_from(Document).where(column == record.id)
+    )
+
+
+def _refuse_if_sent(session: Session, record: Client | Project, what: str) -> None:
+    count = sent_count(session, record)
+    if count:
+        raise ValueError(
+            f"{what} '{record.name}' has {count} letter(s) in the send log, so it "
+            "cannot be deleted. Archive it instead to hide it."
+        )
+
+
+def delete_contact(session: Session, contact: Contact) -> None:
+    """Always allowed: sent letters keep their own copy of the addresses."""
+    session.delete(contact)
+    session.flush()
+
+
+def delete_project(session: Session, project: Project) -> None:
+    _refuse_if_sent(session, project, "Project")
+    session.delete(project)
+    session.flush()
+
+
+def delete_client(session: Session, client: Client) -> None:
+    """Deletes the client with its contacts and projects, but only if nothing
+    was ever sent to it."""
+    _refuse_if_sent(session, client, "Client")
+    for record in [*client.contacts, *client.projects]:
+        session.delete(record)
+    session.delete(client)
+    session.flush()
 
 
 def set_archived(session: Session, record: Client | Contact | Project, flag: bool):

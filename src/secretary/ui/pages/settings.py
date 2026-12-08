@@ -136,7 +136,10 @@ st.caption(
     "on a server; keep images inside the file. Put these placeholders in it: `{{ ref }}`, "
     "`{{ date_iso }}`, `{{ client.name }}`, `{{ client.address }}`, "
     "`{{ contact.name }}`, `{{ contact.role }}`, `{{ project.name }}`, "
-    "`{{ subject }}` and `{{ body }}`."
+    "`{{ subject }}` and `{{ body }}`. To let the Official / Unofficial choice hide "
+    "the stamp, wrap the stamp in `{% if official %} ... {% endif %}` (in a Word "
+    "file, put `{%p if official %}` and `{%p endif %}` each in a paragraph of its own "
+    "around the stamp)."
 )
 for code, language in mts.LANGUAGES.items():
     path = mts.letter_path(code)
@@ -146,6 +149,11 @@ for code, language in mts.LANGUAGES.items():
             st.success(
                 "Uploaded. Upload again to replace it.", icon=":material/check_circle:"
             )
+            if not mts.has_stamp_switch(code):
+                st.warning(
+                    "This letter has no `{% if official %}` stamp switch, so "
+                    "unofficial letters will still show the stamp."
+                )
         else:
             st.info("Not uploaded. Needed only if a message type uses this language.")
         upload = st.file_uploader(

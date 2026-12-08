@@ -59,6 +59,7 @@ class Draft:
     cc: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)  # invoice amount and due date, if any
     body: str | None = None  # text the user typed; None = use the message type text
+    official: bool = True  # False = the letter is made without the stamp
 
 
 @dataclass
@@ -116,6 +117,7 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
         "",
         params,
         draft.language,
+        draft.official,
     )
     # Project fields added after this project was created have no value yet.
     for definition in custom_fields.list_definitions(session, "project"):
@@ -138,8 +140,8 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
 
 def suggested_ref(session: Session, draft: Draft) -> str:
     """The ref the draft would get now (nothing is reserved). Raises ValueError
-    if the message type's reference format cannot be filled in for this client."""
-    return refs.suggest_ref(session, draft.message_type, draft.client, draft.date)
+    if the project has no usable project code."""
+    return refs.suggest_ref(session, draft.project)
 
 
 def preview(
@@ -165,6 +167,7 @@ def fingerprint(draft: Draft) -> str:
         draft.date.isoformat(),
         {k: str(v) for k, v in draft.params.items()},
         draft.body,
+        draft.official,
     ]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
@@ -197,7 +200,11 @@ def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> 
     )
     to = sorted(c.email for c in draft.contacts)
     for doc in recent:
-        if sorted(doc.to_addresses) == to and doc.params == rendered.params:
+        if (
+            sorted(doc.to_addresses) == to
+            and doc.params == rendered.params
+            and doc.official == draft.official
+        ):
             raise DuplicateSendError(
                 f"An identical message was already sent a moment ago "
                 f"(reference {doc.ref}, {doc.status}). Check the Send log."
@@ -225,7 +232,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         _check_not_duplicate(session, draft, trial)
 
     try:
-        ref = refs.reserve_ref(session, draft.message_type, draft.client, draft.date)
+        ref = refs.reserve_ref(session, draft.project)
         rendered = render(session, draft, ref)  # same inputs, so this cannot differ
     except BaseException:
         session.rollback()  # never leave a reserved number half-applied
@@ -250,6 +257,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         to_addresses=[c.email for c in draft.contacts],
         cc_addresses=list(draft.cc),
         bcc_address=settings.bcc_address,
+        official=draft.official,
         docx_file=docx_file,
         pdf_file=pdf_file,
     )
@@ -262,7 +270,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         session.rollback()
         raise ValueError(
             f"The reference {ref} already exists. Change the reference format "
-            "of this message type so it cannot repeat."
+            "of this project so it cannot repeat."
         ) from None
 
     _deliver(session, doc, rendered, settings)
