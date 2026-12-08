@@ -30,6 +30,7 @@ RESERVED_KEYS = frozenset(
         "ref",
         "subject",
         "body",
+        "official",  # True when the letter carries the stamp
     }
 )
 

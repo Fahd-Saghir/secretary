@@ -137,6 +137,15 @@ class RefSequence(Base):
     last_value: Mapped[int] = mapped_column(default=0)
 
 
+class ProjectRefSequence(Base):
+    """Last reference number handed out for a project (SRM/<code>/<number>)."""
+
+    __tablename__ = "project_ref_sequence"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    last_value: Mapped[int] = mapped_column(default=0)
+
+
 class Document(Base):
     """One send attempt: what was sent, to whom, and what happened. This is
     also the send log. A row is written (with its ref) before anything is
@@ -162,6 +171,8 @@ class Document(Base):
     to_addresses: Mapped[list] = mapped_column(JSON, default=list)
     cc_addresses: Mapped[list] = mapped_column(JSON, default=list)
     bcc_address: Mapped[str] = mapped_column(String(320), default="")
+    # An official letter carries the company stamp; an unofficial one does not.
+    official: Mapped[bool] = mapped_column(default=True, server_default="1")
     # pending (in progress or interrupted), sent, partial (some recipients
     # refused) or failed
     status: Mapped[str] = mapped_column(String(20), default="pending")

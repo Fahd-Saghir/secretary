@@ -53,7 +53,7 @@ def setup(session, smtp_server):
         ),
     )
     client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Marina Tower")
+    project = directory.create_project(session, client, "Marina Tower", "R18")
     contact = directory.create_contact(session, client, "Sam Carter", "sam@x.com")
 
     mt = mts.create_message_type(session, "NOC", "en", "ar")
@@ -83,30 +83,28 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
     doc = sending.send(session, draft)
 
     assert (doc.status, doc.error) == ("sent", "")
-    assert doc.ref == "01-0001" and doc.sent_at is not None
+    assert doc.ref == "SRM/R18/001" and doc.sent_at is not None
     assert doc.subject == "NOC - Marina Tower"
-    assert doc.body == "Dear Sam Carter, ref 01-0001"
+    assert doc.body == "Dear Sam Carter, ref SRM/R18/001"
     assert doc.params == {}
 
     (envelope,) = handler.envelopes
     assert set(envelope.rcpt_tos) == {"sam@x.com", "archive@test.com"}
     raw = envelope.content.decode("utf-8", errors="replace")
     assert "archive@test.com" not in raw.split("\r\n\r\n")[0]  # BCC not in headers
-    assert "application/pdf" in raw and "01-0001.pdf" in raw
+    assert "application/pdf" in raw and "SRM_R18_001.pdf" in raw
 
     assert archive.absolute(doc.docx_file).exists()
     assert archive.absolute(doc.pdf_file).exists()
-    assert doc.docx_file == "Acme/Marina Tower/2026/01-0001.docx"
+    assert doc.docx_file == "Acme/Marina Tower/2026/SRM_R18_001.docx"
 
 
 def test_refs_increase_per_send_and_are_unique(session, setup):
     _, draft = setup
     first = sending.send(session, draft)
     second = sending.send(session, draft, allow_duplicate=True)
-    assert (first.ref, second.ref) == ("01-0001", "01-0002")
-    assert (
-        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0003"
-    )
+    assert (first.ref, second.ref) == ("SRM/R18/001", "SRM/R18/002")
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/003"
 
 
 def test_arabic_message_is_sent_as_rtl_html(session, setup):
@@ -130,9 +128,7 @@ def test_invalid_draft_does_not_burn_a_ref(session, setup):
     with pytest.raises(ValueError, match="at least one contact"):
         sending.send(session, draft)
     assert session.scalar(select(func.count()).select_from(Document)) == 0
-    assert (
-        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
-    )
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
 
 
 def test_missing_password_and_missing_word_fail_before_a_ref_is_used(
@@ -157,7 +153,7 @@ def test_smtp_failure_is_logged_and_keeps_the_ref(session, setup, monkeypatch):
     assert handler.envelopes == []
     assert archive.absolute(doc.pdf_file).exists()  # kept for inspection
     monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
-    assert sending.send(session, draft).ref == "01-0002"  # never reused
+    assert sending.send(session, draft).ref == "SRM/R18/002"  # never reused
 
 
 def test_partly_refused_recipients_are_recorded_as_partial(session, setup):
@@ -183,7 +179,7 @@ def test_pdf_failure_is_logged_and_nothing_is_sent(session, setup, monkeypatch):
 
 def test_existing_archive_file_is_never_overwritten(session, setup):
     _, draft = setup
-    path = archive.absolute("Acme/Marina Tower/2026/01-0001.docx")
+    path = archive.absolute("Acme/Marina Tower/2026/SRM_R18_001.docx")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"precious")
     doc = sending.send(session, draft)
@@ -251,7 +247,7 @@ def test_validation_rules(session, setup):
     bad = sending.Draft(**{**draft.__dict__, "language": "fr"})
     with pytest.raises(ValueError, match="no fr version"):
         sending.render(session, bad, "R")
-    other_project = directory.create_project(session, other, "P")
+    other_project = directory.create_project(session, other, "P", "P1")
     bad = sending.Draft(**{**draft.__dict__, "project": other_project})
     with pytest.raises(ValueError, match="does not belong"):
         sending.render(session, bad, "R")
@@ -296,11 +292,9 @@ def test_fingerprint_detects_the_same_message(setup):
 def test_preview_does_not_reserve_or_log(session, setup, tmp_path):
     _, draft = setup
     rendered, files = sending.preview(session, draft, tmp_path / "p")
-    assert rendered.context["ref"] == "01-0001"
+    assert rendered.context["ref"] == "SRM/R18/001"
     assert files.docx_path.exists() and files.pdf_path.exists()
-    assert (
-        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
-    )
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
     assert session.scalar(select(func.count()).select_from(Document)) == 0
 
 
@@ -409,9 +403,7 @@ def test_word_fill_errors_are_found_before_a_ref_is_used(session, setup, monkeyp
     monkeypatch.setattr(documents, "render_docx", broken)
     with pytest.raises(documents.RenderError, match="boom"):
         sending.send(session, draft)
-    assert (
-        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
-    )
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
 
 
 def _invoice_type(session, draft):
@@ -451,9 +443,7 @@ def test_invoice_needs_a_positive_amount_before_a_ref_is_used(
     draft.params["amount"] = amount
     with pytest.raises(ValueError, match=message):
         sending.send(session, draft)
-    assert (
-        refs.suggest_ref(session, draft.message_type, draft.client, TODAY) == "01-0001"
-    )
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
 
 
 def test_non_invoice_types_create_no_invoice(session, setup):
@@ -464,11 +454,27 @@ def test_non_invoice_types_create_no_invoice(session, setup):
     assert session.scalar(select(func.count()).select_from(Invoice)) == 0
 
 
-def test_configured_ref_format_is_used_for_sending(session, setup):
+def test_project_without_code_cannot_be_sent(session, setup):
     _, draft = setup
-    draft.client.abbreviation = "ACME"
-    mts.set_ref_format(session, draft.message_type, "{client}-{yyyy}-{seq:3}", "yearly")
-    assert sending.send(session, draft).ref == "ACME-2026-001"
+    draft.project.code = ""
+    with pytest.raises(ValueError, match="needs a project code"):
+        sending.send(session, draft)
+
+
+def test_unofficial_letter_is_marked_and_hides_the_stamp(session, setup, tmp_path):
+    _, draft = setup
+    draft.official = False
+    assert sending.render(session, draft, "R").context["official"] is False
+    assert sending.send(session, draft).official is False
+    draft.official = True
+    assert sending.render(session, draft, "R").context["official"] is True
+
+
+def test_official_and_unofficial_copies_are_not_duplicates(session, setup):
+    _, draft = setup
+    sending.send(session, draft)
+    draft.official = False
+    sending.send(session, draft)  # would raise DuplicateSendError otherwise
 
 
 def test_invoice_params_are_stored_and_usable_in_the_text(session, setup):

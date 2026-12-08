@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 import secretary.ui
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import Client
+from secretary.services import directory
 from secretary.services import message_types as mts
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
@@ -20,7 +21,6 @@ NAMES = [
     "send_log",
     "invoices",
     "clients",
-    "projects",
     "project_fields",
     "message_types",
     "settings",
@@ -57,7 +57,7 @@ def test_message_type_created_in_service_shows_as_not_ready():
     at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
     assert not at.exception
     assert any("Not ready to send" in w.value for w in at.warning)
-    assert [t.label for t in at.tabs] == ["English (main)", "Arabic"]
+    assert len([t for t in at.text_area if t.key.startswith("body_")]) == 2
 
 
 def test_message_type_page_saves_texts_and_becomes_ready():
@@ -71,7 +71,7 @@ def test_message_type_page_saves_texts_and_becomes_ready():
     at = AppTest.from_file(str(PAGES / "message_types.py"), default_timeout=30).run()
     at.text_input(key=f"subj_{template_id}").input("NOC {{ project.name }}")
     at.text_area(key=f"body_{template_id}").input("Dear {{ contact.name }}")
-    next(b for b in at.button if b.label == "Save text").click().run()
+    next(b for b in at.button if b.label == "Save").click().run()
     assert not at.exception and not at.error
     at = at.run()
     assert any("Ready to send" in s.value for s in at.success)
@@ -100,24 +100,34 @@ def test_settings_page_shows_letter_template_status():
     assert any("Uploaded" in s.value for s in at.success)
 
 
-def test_add_client_flow():
+def _seed_directory():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        client = directory.create_client(s, "Acme Co", "ACME", address="Dubai\nUAE")
+        directory.create_contact(s, client, "Sam Carter", "sam@x.com")
+        directory.create_project(s, client, "Tower", "R18")
+    engine.dispose()
+
+
+def test_clients_page_shows_contacts_and_projects():
+    _seed_directory()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
-    at.text_input[0].input("Acme Co")
-    at.text_input[1].input("acme")
-    at.button[0].click().run()
     assert not at.exception
-    assert not at.error
-    at = at.run()
-    assert at.selectbox[0].value is not None  # client now selectable
+    assert at.selectbox[0].value is not None
+    frames = [d.value for d in at.dataframe]
+    assert frames[0].iloc[0]["Email"] == "sam@x.com"
+    assert frames[1].iloc[0]["Code"] == "R18"
 
 
-def test_client_address_is_saved_from_the_form():
+def test_deleting_an_unused_client_asks_first_then_deletes_it():
+    _seed_directory()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
-    at.text_input[0].input("Acme Co")
-    next(t for t in at.text_area if t.label.startswith("Address")).input("Dubai\nUAE")
-    at.button[0].click().run()
+    next(b for b in at.button if b.label.startswith("Delete client")).click().run()
+    assert any("cannot be undone" in w.value for w in at.warning)
+    next(b for b in at.button if b.label == "Yes, delete").click().run()
     assert not at.exception and not at.error
     engine = make_engine()
     with session_scope(engine) as s:
-        assert s.scalars(select(Client)).one().address == "Dubai\nUAE"
+        assert s.scalars(select(Client)).all() == []
     engine.dispose()

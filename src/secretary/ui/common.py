@@ -40,6 +40,23 @@ def show_flash() -> None:
         st.error(message)
 
 
+def confirm_delete(key: str, what: str) -> bool:
+    """A Delete button that asks "are you sure?" first. True once confirmed."""
+    if st.button(f"Delete {what}", icon=":material/delete:", key=f"{key}_ask"):
+        st.session_state[key] = True
+    if not st.session_state.get(key):
+        return False
+    st.warning(f"Delete {what} permanently? This cannot be undone.")
+    yes, no = st.columns(2)
+    if yes.button("Yes, delete", type="primary", key=f"{key}_yes"):
+        st.session_state.pop(key)
+        return True
+    if no.button("Cancel", key=f"{key}_no"):
+        st.session_state.pop(key)
+        st.rerun()
+    return False
+
+
 def render_custom_field(definition: CustomFieldDef, current: str = "", key: str = ""):
     """Render the input widget for a custom field and return its raw value."""
     label = definition.label + (" *" if definition.required else "")

@@ -14,8 +14,8 @@ TODAY = dt.date(2026, 12, 4)
 def world(session):
     client = directory.create_client(session, "Acme", "ACME")
     other = directory.create_client(session, "Beta", "BETA")
-    project = directory.create_project(session, client, "Tower")
-    other_project = directory.create_project(session, other, "Mall")
+    project = directory.create_project(session, client, "Tower", "R18")
+    other_project = directory.create_project(session, other, "Mall", "M1")
     mt = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
     return client, project, other_project, mt
 

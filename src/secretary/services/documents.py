@@ -69,6 +69,7 @@ def build_context(
     body: str,
     params: dict,
     language: str = "en",
+    official: bool = True,
 ) -> dict:
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
@@ -92,6 +93,7 @@ def build_context(
         "ref": ref,
         "subject": subject,
         "body": body,
+        "official": official,
     }
     context.update(params)
     return context

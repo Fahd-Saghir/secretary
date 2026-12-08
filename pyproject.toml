@@ -10,6 +10,7 @@ dependencies = [
     "alembic>=1.20.1",
     "docxtpl>=0.20.2",
     "keyring>=25.7.0",
+    "openpyxl>=3.1.5",
     "pywin32>=312 ; sys_platform == 'win32'",
     "sqlalchemy>=2.1.9",
     "streamlit>=1.68.0",

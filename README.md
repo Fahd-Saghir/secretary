@@ -12,7 +12,7 @@ Early development.
 - M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
 - M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
 - M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Send page: done
-- M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, recipient comes from client/project/contact, Send asks only for the date (and amount for invoices): in progress. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
+- M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, recipient comes from client/project/contact, Send asks only for the date (and amount for invoices): done. Follow-up round: fixed reference `SRM/<project code>/<number>`, official/unofficial stamp switch, one Clients and projects page with delete and Excel import/export, a simpler message type page. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
@@ -30,7 +30,9 @@ Or double-click `launch.bat`. The app opens in your browser.
 ## Sending
 Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
 
-Reference numbers: under **Message types**, each type has a format made of fixed text and tokens (`{client}`, `{type}`, `{yyyy}`, `{yy}`, `{mm}`, `{dd}`, `{seq:4}`) and a choice of one continuous sequence, a yearly restart, or one sequence per client. Until a format is set, `<type number>-<sequence>` (for example `01-0004`) is used. The `{client}` token uses the client's abbreviation, which must be filled in.
+Reference numbers are the same for every message: `SRM/<project code>/<number>`, for example `SRM/R18/011`. Each project counts its own messages, across all message types, so every project needs a code. Choose **Official** (with the stamp) or **Unofficial** (no stamp) for each letter; to make the stamp optional, wrap it in `{% if official %}...{% endif %}` in the letter template (Word: `{%p if official %}` and `{%p endif %}` in their own paragraphs).
+
+**Clients and projects** is one page: pick a client, then add, edit, archive or delete its contacts and projects. A client or project that was ever sent to can only be archived. **Import / export (Excel)** on the same page exports everything to one workbook and imports an edited one back (new rows are added, existing ones updated, nothing is deleted).
 
 **Invoices** lists every sent invoice-type message with outstanding and overdue totals. Mark one as paid when the money arrives.
 
