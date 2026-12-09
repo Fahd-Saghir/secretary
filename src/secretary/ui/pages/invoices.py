@@ -28,20 +28,15 @@ with db() as session:
     client_id = col1.selectbox(
         "Client", list(client_names), format_func=client_names.get
     )
-    project_names = {0: "All projects"}
-    if client_id:
-        client = next(c for c in clients if c.id == client_id)
-        project_names.update(
-            {
-                p.id: p.name
-                for p in directory.list_projects(session, client, include_archived=True)
-            }
-        )
+    project_names = {
+        0: "All projects",
+        **{
+            p.id: p.name
+            for p in directory.list_projects(session, include_archived=True)
+        },
+    }
     project_id = col2.selectbox(
-        "Project",
-        list(project_names),
-        format_func=project_names.get,
-        key=f"inv_project_{client_id}",
+        "Project", list(project_names), format_func=project_names.get
     )
     state = col3.selectbox(
         "Status",
@@ -74,7 +69,7 @@ with db() as session:
         [
             {
                 "Ref": i.document.ref,
-                "Client": i.document.client.name,
+                "Client": i.document.client.name if i.document.client else "",
                 "Project": i.document.project.name,
                 "Issued": i.document.doc_date,
                 "Due": i.due_date,
@@ -93,7 +88,7 @@ with db() as session:
 
     st.subheader("Payment")
     labels = {
-        i.id: f"{i.document.ref} - {i.document.client.name} - {money(i.amount)}"
+        i.id: f"{i.document.ref} - {i.document.project.name} - {money(i.amount)}"
         for i in rows
     }
     chosen = st.selectbox("Invoice", list(labels), format_func=labels.get)

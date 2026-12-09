@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import JSON, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Column,
+    ForeignKey,
+    Index,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -14,6 +23,28 @@ def _now() -> dt.datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+# Clients, projects and contacts are independent records; these tables hold the
+# optional links between them (any can be linked to any number of the others).
+client_project = Table(
+    "client_project",
+    Base.metadata,
+    Column("client_id", ForeignKey("client.id"), primary_key=True),
+    Column("project_id", ForeignKey("project.id"), primary_key=True),
+)
+client_contact = Table(
+    "client_contact",
+    Base.metadata,
+    Column("client_id", ForeignKey("client.id"), primary_key=True),
+    Column("contact_id", ForeignKey("contact.id"), primary_key=True),
+)
+project_contact = Table(
+    "project_contact",
+    Base.metadata,
+    Column("project_id", ForeignKey("project.id"), primary_key=True),
+    Column("contact_id", ForeignKey("contact.id"), primary_key=True),
+)
 
 
 class Client(Base):
@@ -28,33 +59,38 @@ class Client(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    contacts: Mapped[list[Contact]] = relationship(back_populates="client")
-    projects: Mapped[list[Project]] = relationship(back_populates="client")
+    contacts: Mapped[list[Contact]] = relationship(
+        secondary=client_contact, back_populates="clients"
+    )
+    projects: Mapped[list[Project]] = relationship(
+        secondary=client_project, back_populates="clients"
+    )
 
 
 class Contact(Base):
     __tablename__ = "contact"
-    __table_args__ = (UniqueConstraint("client_id", "email"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"))
     name: Mapped[str] = mapped_column(String(200))
-    email: Mapped[str] = mapped_column(String(320))
+    email: Mapped[str] = mapped_column(String(320), unique=True)
     role: Mapped[str] = mapped_column(String(200), default="")
     language: Mapped[str] = mapped_column(String(10), default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    client: Mapped[Client] = relationship(back_populates="contacts")
+    clients: Mapped[list[Client]] = relationship(
+        secondary=client_contact, back_populates="contacts"
+    )
+    projects: Mapped[list[Project]] = relationship(
+        secondary=project_contact, back_populates="contacts"
+    )
 
 
 class Project(Base):
     __tablename__ = "project"
-    __table_args__ = (UniqueConstraint("client_id", "name"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"))
-    name: Mapped[str] = mapped_column(String(200))
+    name: Mapped[str] = mapped_column(String(200), unique=True)
     code: Mapped[str] = mapped_column(String(50), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="active")
@@ -62,7 +98,12 @@ class Project(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    client: Mapped[Client] = relationship(back_populates="projects")
+    clients: Mapped[list[Client]] = relationship(
+        secondary=client_project, back_populates="projects"
+    )
+    contacts: Mapped[list[Contact]] = relationship(
+        secondary=project_contact, back_populates="projects"
+    )
 
 
 class CustomFieldDef(Base):
@@ -161,7 +202,8 @@ class Document(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     ref: Mapped[str] = mapped_column(String(100), unique=True)
     message_type_id: Mapped[int] = mapped_column(ForeignKey("message_type.id"))
-    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"))
+    # A letter may be sent without a client (only the project is required).
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("client.id"))
     project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
     language: Mapped[str] = mapped_column(String(10))
     doc_date: Mapped[dt.date]
@@ -183,7 +225,7 @@ class Document(Base):
     sent_at: Mapped[dt.datetime | None] = mapped_column(default=None)
 
     message_type: Mapped[MessageType] = relationship()
-    client: Mapped[Client] = relationship()
+    client: Mapped[Client | None] = relationship()
     project: Mapped[Project] = relationship()
 
 

@@ -82,11 +82,6 @@ def _flush(session: Session, message: str) -> None:
         raise ValueError(message) from None
 
 
-def _require_active(client: Client) -> None:
-    if client.archived:
-        raise ValueError(f"Client '{client.name}' is archived. Restore it first.")
-
-
 # ---- clients ----------------------------------------------------------------
 
 
@@ -157,45 +152,71 @@ def list_clients(session: Session, include_archived: bool = False) -> list[Clien
     return list(session.scalars(stmt))
 
 
+# ---- links ------------------------------------------------------------------
+# Clients, projects and contacts are independent. Each may optionally be linked
+# to any number of the other kinds.
+
+
+def set_links(
+    record: Client | Project | Contact,
+    *,
+    clients: list[Client] | None = None,
+    projects: list[Project] | None = None,
+    contacts: list[Contact] | None = None,
+) -> None:
+    """Replace the links of one record. A list left as None is not changed.
+    A client has projects and contacts, a project has clients and contacts, a
+    contact has clients and projects; asking for anything else is a bug."""
+    for name, value in (
+        ("clients", clients),
+        ("projects", projects),
+        ("contacts", contacts),
+    ):
+        if value is not None:
+            setattr(record, name, list(value))
+
+
 # ---- contacts ---------------------------------------------------------------
 
 
-def _check_contact(
-    session: Session, client_id: int, email: str, exclude_id: int | None = None
-) -> str:
+def _clash_contact(email: str) -> str:
+    return f"A contact with email {email} already exists (it may be archived)."
+
+
+def _check_contact(session: Session, email: str, exclude_id: int | None = None) -> str:
     email = _required(email, "Email", 320).lower()
     if not valid_email(email):
         raise ValueError(f"'{email}' is not a valid email address.")
-    stmt = select(Contact.id).where(
-        Contact.client_id == client_id, func.lower(Contact.email) == email
-    )
+    stmt = select(Contact.id).where(func.lower(Contact.email) == email)
     if exclude_id is not None:
         stmt = stmt.where(Contact.id != exclude_id)
     if session.scalar(stmt):
-        raise ValueError(f"This client already has a contact with email {email}.")
+        raise ValueError(_clash_contact(email))
     return email
 
 
 def create_contact(
     session: Session,
-    client: Client,
+    client: Client | None,
     name: str,
     email: str,
     role: str = "",
     language: str = "",
 ) -> Contact:
-    _require_active(client)
+    """Add a contact. `client` is optional: when given, the contact is linked
+    to it (more links can be set with set_links)."""
     name = _required(name, "Contact name")
-    email = _check_contact(session, client.id, email)
+    email = _check_contact(session, email)
     contact = Contact(
-        client_id=client.id,
         name=name,
         email=email,
         role=_limited(role, "Role", NAME_MAX),
         language=language,
     )
+    if client is not None:
+        contact.clients.append(client)
     session.add(contact)
-    _flush(session, f"This client already has a contact with email {email}.")
+    _flush(session, _clash_contact(email))
     return contact
 
 
@@ -208,24 +229,23 @@ def update_contact(
     language: str,
 ) -> Contact:
     name = _required(name, "Contact name")
-    email = _check_contact(session, contact.client_id, email, contact.id)
+    email = _check_contact(session, email, contact.id)
     role = _limited(role, "Role", NAME_MAX)
     contact.name = name
     contact.email = email
     contact.role = role
     contact.language = language
-    _flush(session, f"This client already has a contact with email {email}.")
+    _flush(session, _clash_contact(email))
     return contact
 
 
 def list_contacts(
-    session: Session, client: Client, include_archived: bool = False
+    session: Session, client: Client | None = None, include_archived: bool = False
 ) -> list[Contact]:
-    stmt = (
-        select(Contact)
-        .where(Contact.client_id == client.id)
-        .order_by(func.lower(Contact.name))
-    )
+    """All contacts, or only those linked to `client`."""
+    stmt = select(Contact).order_by(func.lower(Contact.name))
+    if client is not None:
+        stmt = stmt.where(Contact.clients.any(Client.id == client.id))
     if not include_archived:
         stmt = stmt.where(Contact.archived.is_(False))
     return list(session.scalars(stmt))
@@ -235,7 +255,7 @@ def list_contacts(
 
 
 def _project_clash(name: str) -> str:
-    return f"This client already has a project named '{name}' (it may be archived)."
+    return f"A project named '{name}' already exists (it may be archived)."
 
 
 def _project_values(session: Session, custom_values: dict | None) -> dict:
@@ -245,24 +265,26 @@ def _project_values(session: Session, custom_values: dict | None) -> dict:
 
 def create_project(
     session: Session,
-    client: Client,
+    client: Client | None,
     name: str,
     code: str = "",
     notes: str = "",
     custom_values: dict | None = None,
 ) -> Project:
-    _require_active(client)
+    """Add a project. `client` is optional: when given, the project is linked
+    to it (more links can be set with set_links)."""
     name = _required(name, "Project name")
     code = _limited(code.strip(), "Project code", CODE_MAX)
-    if find_duplicate(session, Project.name, name, Project.client_id == client.id):
+    if find_duplicate(session, Project.name, name):
         raise ValueError(_project_clash(name))
     project = Project(
-        client_id=client.id,
         name=name,
         code=code,
         notes=notes,
         custom_values=_project_values(session, custom_values),
     )
+    if client is not None:
+        project.clients.append(client)
     session.add(project)
     _flush(session, _project_clash(name))
     return project
@@ -281,13 +303,7 @@ def update_project(
     code = _limited(code.strip(), "Project code", CODE_MAX)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
-    if find_duplicate(
-        session,
-        Project.name,
-        name,
-        Project.client_id == project.client_id,
-        exclude_id=project.id,
-    ):
+    if find_duplicate(session, Project.name, name, exclude_id=project.id):
         raise ValueError(_project_clash(name))
     values = _project_values(session, custom_values)
     project.name = name
@@ -300,13 +316,12 @@ def update_project(
 
 
 def list_projects(
-    session: Session, client: Client, include_archived: bool = False
+    session: Session, client: Client | None = None, include_archived: bool = False
 ) -> list[Project]:
-    stmt = (
-        select(Project)
-        .where(Project.client_id == client.id)
-        .order_by(func.lower(Project.name))
-    )
+    """All projects, or only those linked to `client`."""
+    stmt = select(Project).order_by(func.lower(Project.name))
+    if client is not None:
+        stmt = stmt.where(Project.clients.any(Client.id == client.id))
     if not include_archived:
         stmt = stmt.where(Project.archived.is_(False))
     return list(session.scalars(stmt))
@@ -345,20 +360,14 @@ def delete_project(session: Session, project: Project) -> None:
 
 
 def delete_client(session: Session, client: Client) -> None:
-    """Deletes the client with its contacts and projects, but only if nothing
-    was ever sent to it."""
+    """Deletes the client (its contacts and projects stay, just unlinked), but
+    only if nothing was ever sent to it."""
     _refuse_if_sent(session, client, "Client")
-    for record in [*client.contacts, *client.projects]:
-        session.delete(record)
     session.delete(client)
     session.flush()
 
 
 def set_archived(session: Session, record: Client | Contact | Project, flag: bool):
-    """Archive or restore. Archiving a client hides it (and so its contacts and
-    projects) without touching them; a contact or project cannot be restored
-    while its client is archived."""
-    if not flag and not isinstance(record, Client):
-        _require_active(record.client)
+    """Archive or restore: an archived record is hidden from pickers but kept."""
     record.archived = flag
     session.flush()

@@ -38,7 +38,7 @@ def test_newest_first_and_scoped_to_client(session, world):
     client, tower, mall, foreign, noc, _ = world
     _doc(session, 1, client, tower, noc, dt.date(2026, 1, 5))
     _doc(session, 2, client, mall, noc, dt.date(2026, 3, 5))
-    _doc(session, 3, foreign.client, foreign, noc, dt.date(2026, 2, 5))
+    _doc(session, 3, foreign.clients[0], foreign, noc, dt.date(2026, 2, 5))
     refs = [d.ref for d, _ in timeline.list_documents(session, client.id)]
     assert refs == ["R2", "R1"]
 

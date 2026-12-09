@@ -110,19 +110,30 @@ def _seed_directory():
     engine.dispose()
 
 
-def test_clients_page_shows_contacts_and_projects():
+def _select_row(at, key):
+    """Pretend the user clicked the first row of a table."""
+    at.session_state[key] = {"selection": {"rows": [0], "columns": [], "cells": []}}
+
+
+def test_clients_page_lists_the_three_kinds_with_their_links():
     _seed_directory()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
     assert not at.exception
-    assert at.selectbox[0].value is not None
-    frames = [d.value for d in at.dataframe]
-    assert frames[0].iloc[0]["Email"] == "sam@x.com"
-    assert frames[1].iloc[0]["Code"] == "R18"
+    clients, projects, contacts = (d.value for d in at.dataframe)
+    assert clients.iloc[0]["Projects"] == "Tower"
+    assert (
+        projects.iloc[0]["Code"] == "R18" and projects.iloc[0]["Clients"] == "Acme Co"
+    )
+    assert contacts.iloc[0]["Email"] == "sam@x.com"
+    assert contacts.iloc[0]["Clients"] == "Acme Co"
 
 
-def test_deleting_an_unused_client_asks_first_then_deletes_it():
+def test_deleting_a_client_asks_first_and_keeps_its_projects():
     _seed_directory()
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    _select_row(at, "clients_table")
+    at.run()
+    assert not at.exception
     next(b for b in at.button if b.label.startswith("Delete client")).click().run()
     assert any("cannot be undone" in w.value for w in at.warning)
     next(b for b in at.button if b.label == "Yes, delete").click().run()
@@ -130,4 +141,5 @@ def test_deleting_an_unused_client_asks_first_then_deletes_it():
     engine = make_engine()
     with session_scope(engine) as s:
         assert s.scalars(select(Client)).all() == []
+        assert len(directory.list_projects(s)) == 1
     engine.dispose()

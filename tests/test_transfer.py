@@ -42,13 +42,15 @@ def _book(**sheets) -> bytes:
 # ---- delete ---------------------------------------------------------------------
 
 
-def test_unused_client_is_deleted_with_its_contacts_and_projects(session):
+def test_unused_client_is_deleted_but_its_contacts_and_projects_stay(session):
     client = directory.create_client(session, "Acme")
     directory.create_contact(session, client, "Sam", "sam@x.com")
     directory.create_project(session, client, "Tower", "R18")
     directory.delete_client(session, client)
-    for model in (Client, Contact, Project):
-        assert session.scalar(select(func.count()).select_from(model)) == 0
+    assert session.scalar(select(func.count()).select_from(Client)) == 0
+    for model in (Contact, Project):
+        assert session.scalar(select(func.count()).select_from(model)) == 1
+    assert session.scalars(select(Contact)).one().clients == []
 
 
 def test_client_and_project_with_sent_letters_cannot_be_deleted(session):
@@ -81,7 +83,7 @@ def test_export_then_import_into_an_empty_database_round_trips(session):
     directory.create_project(session, client, "Tower", "R18", "", {"po_number": "7"})
     data = transfer.export_workbook(session)
     sheets = load_workbook(io.BytesIO(data)).sheetnames
-    assert sheets == ["Clients", "Contacts", "Projects"]
+    assert sheets == ["Clients", "Contacts", "Projects", "Message types"]
 
     for model in (Contact, Project, Client):
         for row in session.scalars(select(model)):
@@ -89,7 +91,12 @@ def test_export_then_import_into_an_empty_database_round_trips(session):
     session.flush()
     report = transfer.import_workbook(session, data)
     assert report.ok, report.errors
-    assert report.created == {"Clients": 1, "Contacts": 1, "Projects": 1}
+    assert report.created == {
+        "Clients": 1,
+        "Contacts": 1,
+        "Projects": 1,
+        "Message types": 0,
+    }
     client = session.scalars(select(Client)).one()
     assert (client.abbreviation, client.address) == ("ACME", "Dubai\nUAE")
     contact = session.scalars(select(Contact)).one()
@@ -108,28 +115,41 @@ def test_import_updates_existing_rows_and_adds_new_ones(session):
     data = _book(
         Clients=[["Name", "Abbreviation"], ["acme", "AC"], ["Beta", "BETA"]],
         Contacts=[
-            ["Client", "Name", "Email", "Role"],
-            ["Acme", "Sam Carter", "SAM@x.com", "Engineer"],
-            ["Beta", "Lee", "lee@y.com", ""],
+            ["Name", "Email", "Role", "Clients"],
+            ["Sam Carter", "SAM@x.com", "Engineer", "Acme"],
+            ["Lee", "lee@y.com", "", "Beta; Acme"],
         ],
-        Projects=[["Client", "Name", "Code"], ["Beta", "Mall", "B1"]],
+        Projects=[["Name", "Code", "Clients"], ["Mall", "B1", "Beta"]],
     )
     report = transfer.import_workbook(session, data)
     assert report.ok, report.errors
-    assert report.created == {"Clients": 1, "Contacts": 1, "Projects": 1}
-    assert report.updated == {"Clients": 1, "Contacts": 1, "Projects": 0}
+    assert report.created == {
+        "Clients": 1,
+        "Contacts": 1,
+        "Projects": 1,
+        "Message types": 0,
+    }
+    assert report.updated == {
+        "Clients": 1,
+        "Contacts": 1,
+        "Projects": 0,
+        "Message types": 0,
+    }
     assert client.abbreviation == "AC"
-    sam = session.scalars(select(Contact).where(Contact.client_id == client.id)).one()
+    lee, sam = directory.list_contacts(session)  # sorted by name
     assert (sam.name, sam.role) == ("Sam Carter", "Engineer")
+    assert sorted(c.name for c in lee.clients) == ["Beta", "acme"]  # renamed by row 1
+    (mall,) = directory.list_projects(session)
+    assert [c.name for c in mall.clients] == ["Beta"]
 
 
 def test_one_bad_row_imports_nothing_and_lists_every_problem(session):
     data = _book(
         Clients=[["Name"], ["Good Co"]],
         Contacts=[
-            ["Client", "Name", "Email"],
-            ["Good Co", "Sam", "not-an-email"],
-            ["Nobody Ltd", "Lee", "lee@y.com"],
+            ["Name", "Email", "Clients"],
+            ["Sam", "not-an-email", "Good Co"],
+            ["Lee", "lee@y.com", "Nobody Ltd"],
         ],
     )
     report = transfer.import_workbook(session, data)
@@ -138,6 +158,84 @@ def test_one_bad_row_imports_nothing_and_lists_every_problem(session):
     assert "row 2" in report.errors[0] and "not a valid email" in report.errors[0]
     assert "unknown client" in report.errors[1]
     assert session.scalar(select(func.count()).select_from(Client)) == 0
+
+
+def test_links_survive_an_export_and_import_and_are_only_added(session):
+    acme = directory.create_client(session, "Acme")
+    tower = directory.create_project(session, acme, "Tower", "R1")
+    loose = directory.create_project(session, None, "Loose", "R2")
+    sam = directory.create_contact(session, acme, "Sam", "sam@x.com")
+    directory.set_links(sam, projects=[tower, loose])
+    data = transfer.export_workbook(session)
+
+    directory.set_links(sam, clients=[], projects=[])  # unlink, then re-import
+    directory.set_links(tower, clients=[])
+    session.flush()
+    report = transfer.import_workbook(session, data)
+    assert report.ok, report.errors
+    session.expire_all()
+    assert [c.name for c in tower.clients] == ["Acme"]
+    assert loose.clients == []
+    assert sorted(p.name for p in sam.projects) == ["Loose", "Tower"]
+    assert [c.name for c in sam.clients] == ["Acme"]
+
+    # an import never removes a link that the sheet leaves out
+    directory.set_links(loose, clients=[acme])
+    again = _book(Projects=[["Name", "Clients"], ["Loose", ""]])
+    assert transfer.import_workbook(session, again).ok
+    assert [c.name for c in loose.clients] == ["Acme"]
+
+
+def test_unknown_names_in_a_link_cell_are_reported(session):
+    data = _book(Projects=[["Name", "Clients"], ["Tower", "Nobody"]])
+    report = transfer.import_workbook(session, data)
+    assert "unknown client 'Nobody'" in report.errors[0]
+    assert directory.list_projects(session) == []
+
+
+def test_message_types_import_export_one_row_per_language(session):
+    data = _book(
+        **{
+            "Message types": [
+                ["Name", "Language", "Subject", "Text", "Invoice"],
+                ["NOC", "ar", "شهادة", "نص", ""],
+                ["NOC", "en", "NOC", "Text en", ""],
+                ["Invoice", "en", "Invoice", "Amount {{ amount }}", "yes"],
+            ]
+        }
+    )
+    report = transfer.import_workbook(session, data)
+    assert report.ok, report.errors
+    assert report.created["Message types"] == 2
+    noc, invoice = (
+        mts.list_message_types(session)[1],
+        mts.list_message_types(session)[0],
+    )
+    assert {t.language: t.subject_template for t in noc.templates} == {
+        "ar": "شهادة",
+        "en": "NOC",
+    }
+    assert invoice.tracked_as_invoice
+
+    again = transfer.import_workbook(session, transfer.export_workbook(session))
+    assert again.ok, again.errors
+    assert again.created["Message types"] == 0
+    assert again.updated["Message types"] == 3  # one per row, same two types
+    assert len(mts.list_message_types(session)) == 2
+
+
+def test_message_type_with_a_bad_placeholder_imports_nothing(session):
+    data = _book(
+        **{
+            "Message types": [
+                ["Name", "Language", "Subject", "Text"],
+                ["Bad", "en", "S", "{{ oops"],
+            ]
+        }
+    )
+    report = transfer.import_workbook(session, data)
+    assert not report.ok and "Message types row 2" in report.errors[0]
+    assert mts.list_message_types(session) == []
 
 
 def test_bad_files_are_reported_not_raised(session):
