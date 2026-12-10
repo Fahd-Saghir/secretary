@@ -50,7 +50,6 @@ from secretary.services.settings import SmtpSettings, load_smtp
 class Draft:
     """Everything the user chose on the send screen."""
 
-    client: Client
     project: Project
     message_type: MessageType
     language: str
@@ -60,6 +59,7 @@ class Draft:
     params: dict = field(default_factory=dict)  # invoice amount and due date, if any
     body: str | None = None  # text the user typed; None = use the message type text
     official: bool = True  # False = the letter is made without the stamp
+    client: Client | None = None  # optional: only fills the letter's client fields
 
 
 @dataclass
@@ -80,15 +80,13 @@ def _template_for(draft: Draft) -> MessageTemplate:
 
 def _validate(session: Session, draft: Draft) -> MessageTemplate:
     client, project, mt = draft.client, draft.project, draft.message_type
-    if client.archived or project.archived or mt.archived:
+    if (client and client.archived) or project.archived or mt.archived:
         raise ValueError("The client, project and message type must all be active.")
-    if project.client_id != client.id:
-        raise ValueError("That project does not belong to this client.")
     if not draft.contacts:
         raise ValueError("Choose at least one contact.")
     for contact in draft.contacts:
-        if contact.client_id != client.id or contact.archived:
-            raise ValueError(f"{contact.name} is not an active contact of this client.")
+        if contact.archived:
+            raise ValueError(f"{contact.name} is archived.")
     for address in draft.cc:
         if not valid_email(address):
             raise ValueError(f"CC: '{address}' is not a valid email address.")
@@ -158,7 +156,7 @@ def preview(
 def fingerprint(draft: Draft) -> str:
     """Identifies "the same message", so the screen can warn about a double send."""
     key = [
-        draft.client.id,
+        draft.client.id if draft.client else None,
         draft.project.id,
         draft.message_type.id,
         draft.language,
@@ -189,9 +187,14 @@ DUPLICATE_WINDOW = dt.timedelta(minutes=5)
 
 
 def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
+    same_client = (
+        Document.client_id == draft.client.id
+        if draft.client
+        else Document.client_id.is_(None)
+    )
     recent = session.scalars(
         select(Document).where(
-            Document.client_id == draft.client.id,
+            same_client,
             Document.project_id == draft.project.id,
             Document.message_type_id == draft.message_type.id,
             Document.status != "failed",
@@ -238,7 +241,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         session.rollback()  # never leave a reserved number half-applied
         raise
     docx_file, pdf_file = archive.relative_paths(
-        draft.client.name,
+        draft.client.name if draft.client else None,
         draft.project.name,
         draft.date,
         ref,
@@ -247,7 +250,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     doc = Document(
         ref=ref,
         message_type_id=draft.message_type.id,
-        client_id=draft.client.id,
+        client_id=draft.client.id if draft.client else None,
         project_id=draft.project.id,
         language=draft.language,
         doc_date=draft.date,

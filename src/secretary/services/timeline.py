@@ -1,4 +1,4 @@
-"""Timelines: every document sent to a client, or to one of its projects."""
+"""Timelines: documents sent to a client and/or project."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from secretary.services import custom_fields
 
 def list_documents(
     session: Session,
-    client_id: int,
+    client_id: int | None = None,
     project_id: int | None = None,
     message_type_id: int | None = None,
     status: str = "",
@@ -30,10 +30,11 @@ def list_documents(
             joinedload(Document.message_type),
             joinedload(Document.project),
         )
-        .where(Document.client_id == client_id)
         .order_by(Document.doc_date.desc(), Document.id.desc())
         .limit(limit)
     )
+    if client_id:
+        stmt = stmt.where(Document.client_id == client_id)
     if project_id:
         stmt = stmt.where(Document.project_id == project_id)
     if message_type_id:

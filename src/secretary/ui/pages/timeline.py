@@ -9,27 +9,20 @@ from secretary.ui.common import db, show_document_details
 
 st.title("Timeline")
 st.caption(
-    "Everything sent to a client, or to one project. Click a column heading to "
+    "Everything sent, or only what went to one client or project. Click a column heading to "
     "sort; use the filters to narrow it down."
 )
 today = dt.date.today()
 
 with db() as session:
     clients = directory.list_clients(session, include_archived=True)
-    if not clients:
-        st.info("No clients yet.")
-        st.stop()
-    names = {c.id: c.name for c in clients}
+    names = {0: "All clients", **{c.id: c.name for c in clients}}
     col1, col2 = st.columns(2)
     client_id = col1.selectbox("Client", list(names), format_func=names.get)
-    client = next(c for c in clients if c.id == client_id)
-    projects = directory.list_projects(session, client, include_archived=True)
+    projects = directory.list_projects(session, include_archived=True)
     project_names = {0: "All projects", **{p.id: p.name for p in projects}}
     project_id = col2.selectbox(
-        "Project",
-        list(project_names),
-        format_func=project_names.get,
-        key=f"tl_project_{client_id}",
+        "Project", list(project_names), format_func=project_names.get
     )
     if project_id:
         project = next(p for p in projects if p.id == project_id)
@@ -57,7 +50,7 @@ with db() as session:
 
     rows = timeline.list_documents(
         session,
-        client_id,
+        client_id or None,
         project_id or None,
         type_id or None,
         status,

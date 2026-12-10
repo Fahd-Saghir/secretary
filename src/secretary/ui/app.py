@@ -12,7 +12,7 @@ pages = {
         st.Page("pages/invoices.py", title="Invoices", icon="💰"),
     ],
     "Set up": [
-        st.Page("pages/clients.py", title="Clients and projects", icon="🏢"),
+        st.Page("pages/clients.py", title="Clients, projects, contacts", icon="🏢"),
         st.Page("pages/message_types.py", title="Message types", icon="📨"),
         st.Page("pages/project_fields.py", title="Project fields", icon="🧩"),
         st.Page("pages/settings.py", title="Settings", icon="⚙️"),

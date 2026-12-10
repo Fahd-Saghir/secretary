@@ -232,11 +232,11 @@ def test_missing_letter_template_blocks_the_send(session, setup):
 
 def test_validation_rules(session, setup):
     _, draft = setup
-    other = directory.create_client(session, "Other")
-    stranger = directory.create_contact(session, other, "X", "x@y.com")
+    gone = directory.create_contact(session, None, "X", "x@y.com")
+    gone.archived = True
 
-    bad = sending.Draft(**{**draft.__dict__, "contacts": [stranger]})
-    with pytest.raises(ValueError, match="not an active contact"):
+    bad = sending.Draft(**{**draft.__dict__, "contacts": [gone]})
+    with pytest.raises(ValueError, match="is archived"):
         sending.render(session, bad, "R")
     bad = sending.Draft(**{**draft.__dict__, "contacts": []})
     with pytest.raises(ValueError, match="at least one contact"):
@@ -247,13 +247,19 @@ def test_validation_rules(session, setup):
     bad = sending.Draft(**{**draft.__dict__, "language": "fr"})
     with pytest.raises(ValueError, match="no fr version"):
         sending.render(session, bad, "R")
-    other_project = directory.create_project(session, other, "P", "P1")
-    bad = sending.Draft(**{**draft.__dict__, "project": other_project})
-    with pytest.raises(ValueError, match="does not belong"):
-        sending.render(session, bad, "R")
     directory.set_archived(session, draft.client, True)
     with pytest.raises(ValueError, match="active"):
         sending.render(session, draft, "R")
+
+
+def test_a_letter_can_be_sent_without_a_client_or_any_links(session, setup):
+    _, draft = setup
+    loose = directory.create_project(session, None, "Loose", "L1")
+    draft.client, draft.project = None, loose
+    doc = sending.send(session, draft)
+    assert (doc.status, doc.client_id, doc.ref) == ("sent", None, "SRM/L1/001")
+    assert doc.docx_file.startswith("No client/Loose/")
+    assert sending.send(session, draft, allow_duplicate=True).ref == "SRM/L1/002"
 
 
 def test_one_ready_language_is_enough(session, setup):

@@ -16,14 +16,18 @@ from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from secretary.db.models import Client, Contact, Project
-from secretary.services import custom_fields, directory
+from secretary.db.models import Client, Contact, MessageType, Project
+from secretary.services import custom_fields, directory, documents
+from secretary.services import message_types as mts
 
 LANGUAGE_CODES = ("", "en", "ar")
 CLIENT_COLUMNS = ["Name", "Abbreviation", "Address", "Notes"]
-CONTACT_COLUMNS = ["Client", "Name", "Email", "Role", "Language"]
-PROJECT_COLUMNS = ["Client", "Name", "Code", "Status", "Notes"]
-SHEETS = ("Clients", "Contacts", "Projects")
+# Links are written once: client-project on Projects, client-contact and
+# project-contact on Contacts. Several names in one cell are separated by ";".
+CONTACT_COLUMNS = ["Name", "Email", "Role", "Language", "Clients", "Projects"]
+PROJECT_COLUMNS = ["Name", "Code", "Status", "Notes", "Clients"]
+MESSAGE_TYPE_COLUMNS = ["Name", "Language", "Subject", "Text", "Invoice", "Default CC"]
+SHEETS = ("Clients", "Contacts", "Projects", "Message types")
 MAX_BYTES = 10 * 1024 * 1024
 
 
@@ -73,21 +77,42 @@ def export_workbook(session: Session) -> bytes:
         [[c.name, c.abbreviation, c.address, c.notes] for c in clients],
     )
     book.active.title = "Clients"
-    contact_rows, project_rows = [], []
-    for client in clients:
-        for c in directory.list_contacts(session, client):
-            contact_rows.append([client.name, c.name, c.email, c.role, c.language])
-        for p in directory.list_projects(session, client):
-            project_rows.append(
-                [client.name, p.name, p.code, p.status, p.notes]
-                + [str(p.custom_values.get(d.key, "")) for d in definitions]
-            )
+    join = "; ".join
+    contact_rows = [
+        [
+            c.name,
+            c.email,
+            c.role,
+            c.language,
+            join(x.name for x in c.clients),
+            join(x.name for x in c.projects),
+        ]
+        for c in directory.list_contacts(session)
+    ]
+    project_rows = [
+        [p.name, p.code, p.status, p.notes, join(x.name for x in p.clients)]
+        + [str(p.custom_values.get(d.key, "")) for d in definitions]
+        for p in directory.list_projects(session)
+    ]
     _write(book.create_sheet("Contacts"), CONTACT_COLUMNS, contact_rows)
     _write(
         book.create_sheet("Projects"),
         PROJECT_COLUMNS + [d.label for d in definitions],
         project_rows,
     )
+    type_rows = [
+        [
+            mt.name,
+            t.language,
+            t.subject_template,
+            t.body_template,
+            "yes" if mt.tracked_as_invoice else "",
+            mt.default_cc,
+        ]
+        for mt in mts.list_message_types(session)
+        for t in mt.templates
+    ]
+    _write(book.create_sheet("Message types"), MESSAGE_TYPE_COLUMNS, type_rows)
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
@@ -130,19 +155,36 @@ def _client_by_name(session: Session, name: str) -> Client | None:
     return session.get(Client, row_id) if row_id else None
 
 
-def _contact_by_email(session: Session, client: Client, email: str):
+def _contact_by_email(session: Session, email: str):
     return session.scalar(
-        select(Contact).where(
-            Contact.client_id == client.id, func.lower(Contact.email) == email.lower()
-        )
+        select(Contact).where(func.lower(Contact.email) == email.strip().lower())
     )
 
 
-def _project_by_name(session: Session, client: Client, name: str):
-    row_id = directory.find_duplicate(
-        session, Project.name, name, Project.client_id == client.id
-    )
+def _project_by_name(session: Session, name: str):
+    row_id = directory.find_duplicate(session, Project.name, name)
     return session.get(Project, row_id) if row_id else None
+
+
+def _linked(row: dict, column: str, finder, kind: str) -> list:
+    """The records named in a link cell (names separated by ";")."""
+    names = [n.strip() for n in row.get(column, "").split(";") if n.strip()]
+    found = []
+    for name in names:
+        record = finder(name)
+        if record is None:
+            raise ValueError(f"unknown {kind} '{name}'.")
+        found.append(record)
+    return found
+
+
+def _add_links(record, **links) -> None:
+    """Add links without removing the ones that exist."""
+    for kind, new in links.items():
+        current = getattr(record, kind)
+        directory.set_links(
+            record, **{kind: [*current, *(r for r in new if r not in current)]}
+        )
 
 
 def _import_clients(session, book, report: ImportReport) -> None:
@@ -163,60 +205,101 @@ def _import_clients(session, book, report: ImportReport) -> None:
             report.errors.append(f"Clients row {number}: {e}")
 
 
-def _import_contacts(session, book, report: ImportReport) -> None:
-    required = ["Client", "Name", "Email"]
-    for number, row in _rows(book, "Contacts", required, report.errors):
-        try:
-            client = _client_by_name(session, row["Client"])
-            if client is None:
-                raise ValueError(f"unknown client '{row['Client']}'.")
-            language = row.get("Language", "").lower()
-            if language not in LANGUAGE_CODES:
-                raise ValueError("Language must be empty, en or ar.")
-            role = row.get("Role", "")
-            existing = _contact_by_email(session, client, row["Email"])
-            if existing:
-                directory.update_contact(
-                    session, existing, row["Name"], row["Email"], role, language
-                )
-                report.updated["Contacts"] += 1
-            else:
-                directory.create_contact(
-                    session, client, row["Name"], row["Email"], role, language
-                )
-                report.created["Contacts"] += 1
-        except ValueError as e:
-            report.errors.append(f"Contacts row {number}: {e}")
-
-
 def _import_projects(session, book, definitions, report: ImportReport) -> None:
-    for number, row in _rows(book, "Projects", ["Client", "Name"], report.errors):
+    for number, row in _rows(book, "Projects", ["Name"], report.errors):
         try:
-            client = _client_by_name(session, row["Client"])
-            if client is None:
-                raise ValueError(f"unknown client '{row['Client']}'.")
             status = row.get("Status", "").lower() or "active"
             if status not in directory.PROJECT_STATUSES:
                 raise ValueError(
                     f"Status must be one of {', '.join(directory.PROJECT_STATUSES)}."
                 )
+            clients = _linked(
+                row, "Clients", lambda n: _client_by_name(session, n), "client"
+            )
             raw = {d.key: row[d.label] for d in definitions if d.label in row}
             code, notes = row.get("Code", ""), row.get("Notes", "")
-            existing = _project_by_name(session, client, row["Name"])
+            existing = _project_by_name(session, row["Name"])
             if existing:
                 values = {**existing.custom_values, **raw}
                 directory.update_project(
                     session, existing, row["Name"], code, notes, status, values
                 )
+                project = existing
                 report.updated["Projects"] += 1
             else:
                 project = directory.create_project(
-                    session, client, row["Name"], code, notes, raw
+                    session, None, row["Name"], code, notes, raw
                 )
                 project.status = status
                 report.created["Projects"] += 1
+            _add_links(project, clients=clients)
         except ValueError as e:
             report.errors.append(f"Projects row {number}: {e}")
+
+
+def _import_contacts(session, book, report: ImportReport) -> None:
+    for number, row in _rows(book, "Contacts", ["Name", "Email"], report.errors):
+        try:
+            language = row.get("Language", "").lower()
+            if language not in LANGUAGE_CODES:
+                raise ValueError("Language must be empty, en or ar.")
+            clients = _linked(
+                row, "Clients", lambda n: _client_by_name(session, n), "client"
+            )
+            projects = _linked(
+                row, "Projects", lambda n: _project_by_name(session, n), "project"
+            )
+            role = row.get("Role", "")
+            existing = _contact_by_email(session, row["Email"])
+            if existing:
+                directory.update_contact(
+                    session, existing, row["Name"], row["Email"], role, language
+                )
+                contact = existing
+                report.updated["Contacts"] += 1
+            else:
+                contact = directory.create_contact(
+                    session, None, row["Name"], row["Email"], role, language
+                )
+                report.created["Contacts"] += 1
+            _add_links(contact, clients=clients, projects=projects)
+        except ValueError as e:
+            report.errors.append(f"Contacts row {number}: {e}")
+
+
+def _import_message_types(session, book, report: ImportReport) -> None:
+    """One row per language; rows with the same name form one message type."""
+    required = ["Name", "Language", "Subject", "Text"]
+    for number, row in _rows(book, "Message types", required, report.errors):
+        try:
+            language = row["Language"].lower()
+            if language not in mts.LANGUAGES:
+                raise ValueError("Language must be en or ar.")
+            existing_id = directory.find_duplicate(
+                session, MessageType.name, row["Name"]
+            )
+            mt = session.get(MessageType, existing_id) if existing_id else None
+            if mt is None:
+                invoice = row.get("Invoice", "").lower() in ("yes", "y", "true", "1")
+                mt = mts.create_message_type(
+                    session, row["Name"], language, "", invoice
+                )
+                report.created["Message types"] += 1
+            else:
+                invoice = (
+                    row["Invoice"].lower() in ("yes", "y", "true", "1")
+                    if "Invoice" in row
+                    else mt.tracked_as_invoice
+                )
+                report.updated["Message types"] += 1
+            cc = row.get("Default CC", "") or mt.default_cc
+            mts.update_message_type(session, mt, mt.name, cc, invoice)
+            template = next((t for t in mt.templates if t.language == language), None)
+            if template is None:
+                template = mts.add_secondary_language(session, mt, language)
+            mts.update_template_texts(session, template, row["Subject"], row["Text"])
+        except (ValueError, documents.RenderError) as e:
+            report.errors.append(f"Message types row {number}: {e}")
 
 
 def import_workbook(session: Session, content: bytes) -> ImportReport:
@@ -232,13 +315,16 @@ def import_workbook(session: Session, content: bytes) -> ImportReport:
         report.errors.append("That file is not a valid Excel (.xlsx) workbook.")
         return report
     if not any(name in book.sheetnames for name in SHEETS):
-        report.errors.append("The workbook has no Clients, Contacts or Projects sheet.")
+        report.errors.append(
+            "The workbook has no Clients, Contacts, Projects or Message types sheet."
+        )
         return report
     definitions = custom_fields.list_definitions(session, "project")
     savepoint = session.begin_nested()
     _import_clients(session, book, report)
-    _import_contacts(session, book, report)
     _import_projects(session, book, definitions, report)
+    _import_contacts(session, book, report)
+    _import_message_types(session, book, report)
     if report.errors:
         savepoint.rollback()
     else:

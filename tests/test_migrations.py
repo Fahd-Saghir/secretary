@@ -177,3 +177,103 @@ def test_upgrade_0006_adds_project_counter_and_official_flag(tmp_path):
         )
 
     engine.dispose()
+
+
+def test_upgrade_0007_makes_links_optional_and_keeps_everything(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0006")
+        for cid, name in ((1, "Acme"), (2, "Beta")):
+            conn.execute(
+                text(
+                    "INSERT INTO client (id, name, abbreviation, notes, address, "
+                    f"archived, created_at) VALUES ({cid}, '{name}', '', '', '', 0, "
+                    "'2026-01-01')"
+                )
+            )
+        conn.execute(
+            text(
+                "INSERT INTO message_type (id, name, tracked_as_invoice, default_cc, "
+                "ref_format, ref_scope, archived, created_at) "
+                "VALUES (1, 'NOC', 0, '', '', 'continuous', 0, '2026-01-01')"
+            )
+        )
+        # the same project name and the same contact email under two clients
+        for pid, cid in ((1, 1), (2, 2)):
+            conn.execute(
+                text(
+                    "INSERT INTO project (id, client_id, name, code, notes, status, "
+                    f"custom_values, archived, created_at) VALUES ({pid}, {cid}, "
+                    f"'Tower', 'R{pid}', '', 'active', '{{}}', 0, '2026-01-01')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO contact (id, client_id, name, email, role, language, "
+                    f"archived, created_at) VALUES ({pid}, {cid}, 'Sam', "
+                    "'Sam@X.com', '', '', 0, '2026-01-01')"
+                )
+            )
+        conn.execute(
+            text(
+                "INSERT INTO document (id, ref, message_type_id, client_id, "
+                "project_id, language, doc_date, params, subject, body, "
+                "to_addresses, cc_addresses, bcc_address, official, status, error, "
+                "docx_file, pdf_file, created_at) VALUES (1, 'SRM/R2/001', 1, 2, 2, "
+                "'en', '2026-01-01', '{}', '', '', '[]', '[]', '', 1, 'sent', '', "
+                "'', '', '2026-01-01')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO invoice (id, document_id, amount, created_at) "
+                "VALUES (1, 1, '5', '2026-01-01')"
+            )
+        )
+        conn.execute(text("INSERT INTO project_ref_sequence VALUES (2, 1)"))
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+
+    with engine.connect() as conn:
+        names = [
+            r[0] for r in conn.execute(text("SELECT name FROM project ORDER BY id"))
+        ]
+        assert names == ["Tower", "Tower (Beta)"]
+        assert conn.execute(text("SELECT count(*) FROM contact")).scalar() == 1
+        assert conn.execute(text("SELECT email FROM contact")).scalar() == "sam@x.com"
+        assert [
+            tuple(r)
+            for r in conn.execute(
+                text("SELECT client_id, project_id FROM client_project ORDER BY 1")
+            )
+        ] == [(1, 1), (2, 2)]
+        assert [
+            tuple(r)
+            for r in conn.execute(
+                text("SELECT client_id, contact_id FROM client_contact ORDER BY 1")
+            )
+        ] == [(1, 1), (2, 1)]
+        assert [
+            tuple(r) for r in conn.execute(text("SELECT ref, client_id FROM document"))
+        ] == [("SRM/R2/001", 2)]
+        assert conn.execute(text("SELECT count(*) FROM invoice")).scalar() == 1
+        assert [
+            tuple(r)
+            for r in conn.execute(
+                text("SELECT project_id, last_value FROM project_ref_sequence")
+            )
+        ] == [(2, 1)]
+        assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+    # a document may now be saved without a client
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO document (id, ref, message_type_id, client_id, "
+                "project_id, language, doc_date, params, subject, body, "
+                "to_addresses, cc_addresses, bcc_address, official, status, error, "
+                "docx_file, pdf_file, created_at) VALUES (2, 'X', 1, NULL, 1, "
+                "'en', '2026-01-01', '{}', '', '', '[]', '[]', '', 1, 'sent', '', "
+                "'', '', '2026-01-01')"
+            )
+        )
+    engine.dispose()

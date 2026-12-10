@@ -30,15 +30,19 @@ def test_contact_email_validation_and_uniqueness(session):
     assert contact.email == "sam@a.com"
     with pytest.raises(ValueError, match="valid email"):
         directory.create_contact(session, client, "Bad", "nope")
-    with pytest.raises(ValueError, match="already has a contact"):
+    with pytest.raises(ValueError, match="already exists"):
         directory.create_contact(session, client, "Sam2", "SAM@a.com")
 
 
-def test_same_email_allowed_under_different_clients(session):
+def test_an_email_is_one_contact_that_can_serve_several_clients(session):
     a = directory.create_client(session, "A")
     b = directory.create_client(session, "B")
-    directory.create_contact(session, a, "Sam", "sam@x.com")
-    directory.create_contact(session, b, "Sam", "sam@x.com")
+    sam = directory.create_contact(session, a, "Sam", "sam@x.com")
+    with pytest.raises(ValueError, match="already exists"):
+        directory.create_contact(session, b, "Sam", "sam@x.com")
+    directory.set_links(sam, clients=[a, b])
+    assert directory.list_contacts(session, a) == [sam]
+    assert directory.list_contacts(session, b) == [sam]
 
 
 def test_contact_update_keeps_own_email(session):
@@ -48,13 +52,26 @@ def test_contact_update_keeps_own_email(session):
     assert (contact.name, contact.language) == ("Samuel", "ar")
 
 
-def test_projects_unique_per_client(session):
+def test_project_names_are_unique(session):
     a = directory.create_client(session, "A")
-    b = directory.create_client(session, "B")
     directory.create_project(session, a, "Tower")
-    directory.create_project(session, b, "Tower")  # other client: fine
-    with pytest.raises(ValueError, match="already has a project"):
-        directory.create_project(session, a, "tower")
+    with pytest.raises(ValueError, match="already exists"):
+        directory.create_project(session, None, "tower")
+
+
+def test_records_can_exist_without_links_and_be_linked_freely(session):
+    client = directory.create_client(session, "Acme")
+    project = directory.create_project(session, None, "Tower", "R1")
+    contact = directory.create_contact(session, None, "Sam", "sam@x.com")
+    assert directory.list_projects(session, client) == []
+    assert directory.list_projects(session) == [project]
+    directory.set_links(project, clients=[client], contacts=[contact])
+    directory.set_links(client, contacts=[contact])
+    assert directory.list_projects(session, client) == [project]
+    assert contact.projects == [project] and contact.clients == [client]
+    directory.set_links(project, clients=[])  # None would leave contacts as is
+    assert project.clients == [] and project.contacts == [contact]
+    assert directory.list_contacts(session, client) == [contact]
 
 
 def test_project_update_and_status(session):
@@ -103,17 +120,16 @@ def test_database_clash_becomes_friendly_error(session):
     session.rollback()
 
 
-def test_cannot_add_under_or_restore_into_archived_client(session):
+def test_archived_records_are_hidden_but_can_be_restored(session):
     c = directory.create_client(session, "Acme")
     p = directory.create_project(session, c, "Site")
     directory.set_archived(session, c, True)
-    with pytest.raises(ValueError, match="archived"):
-        directory.create_contact(session, c, "A", "a@x.com")
-    with pytest.raises(ValueError, match="archived"):
-        directory.create_project(session, c, "Other")
     directory.set_archived(session, p, True)
-    with pytest.raises(ValueError, match="Restore it first"):
-        directory.set_archived(session, p, False)
+    assert directory.list_clients(session) == []
+    assert directory.list_projects(session, c) == []
+    assert directory.list_projects(session, c, include_archived=True) == [p]
+    directory.set_archived(session, p, False)
+    assert directory.list_projects(session, c) == [p]
 
 
 def test_project_custom_values_are_validated_in_the_service(session):
@@ -142,15 +158,14 @@ def test_failed_contact_update_leaves_object_untouched(session):
     assert k.name == "Ann"
 
 
-def test_deleting_a_client_with_children_is_refused(session):
-    from sqlalchemy.exc import IntegrityError
-
+def test_deleting_a_client_only_removes_its_links(session):
     c = directory.create_client(session, "Acme")
-    directory.create_project(session, c, "Site")
-    session.delete(c)
-    with pytest.raises(IntegrityError):
-        session.flush()
-    session.rollback()
+    project = directory.create_project(session, c, "Site")
+    contact = directory.create_contact(session, c, "Sam", "sam@x.com")
+    directory.delete_client(session, c)
+    session.expire_all()
+    assert project.clients == [] and contact.clients == []
+    assert directory.list_projects(session) == [project]
 
 
 def test_latin_accents_are_distinct_but_arabic_marks_ignored(session):

@@ -24,21 +24,26 @@ with db() as session:
 
     # ---- who -----------------------------------------------------------------
     clients = directory.list_clients(session)
-    if not clients:
-        st.info("Add a client first under **Clients and projects**.")
-        st.stop()
-    client_names = {c.id: c.name for c in clients}
-    client = next(
-        c
-        for c in clients
-        if c.id
-        == st.selectbox("Client", list(client_names), format_func=client_names.get)
+    client_names = {0: "(no client)", **{c.id: c.name for c in clients}}
+    col0, col00 = st.columns([3, 2], vertical_alignment="bottom")
+    client_id = col0.selectbox(
+        "Client (optional)", list(client_names), format_func=client_names.get
     )
+    client = next((c for c in clients if c.id == client_id), None)
+    only_linked = False
+    if client:
+        only_linked = col00.checkbox(
+            "Only linked projects and contacts",
+            value=True,
+            key="send_only_linked",
+            help="Untick to choose from every project and contact.",
+        )
+    scope = client if only_linked else None
 
     # ---- add a contact or project without leaving this screen ---------------
-    with st.expander("Add a contact or project for this client"):
+    with st.expander("Add a contact or project"):
         contact_tab, project_tab = st.tabs(["New contact", "New project"])
-        with contact_tab, st.form(f"quick_contact_{client.id}", clear_on_submit=True):
+        with contact_tab, st.form("quick_contact", clear_on_submit=True):
             c_name = st.text_input("Name")
             c_email = st.text_input("Email")
             c_role = st.text_input("Role (optional)")
@@ -53,18 +58,18 @@ with db() as session:
                         session, client, c_name, c_email, c_role, c_language
                     )
                     session.commit()
-                    key = f"send_contacts_{client.id}"
+                    key = "send_contacts"
                     st.session_state[key] = [*st.session_state.get(key, []), new.id]
                     flash("success", f"Contact {new.name} added and selected.")
                     st.rerun()
                 except ValueError as e:
                     session.rollback()
                     st.error(str(e))
-        with project_tab, st.form(f"quick_project_{client.id}", clear_on_submit=True):
+        with project_tab, st.form("quick_project", clear_on_submit=True):
             p_name = st.text_input("Project name")
             p_code = st.text_input("Project code (used in the reference number)")
             p_values = {
-                d.key: render_custom_field(d, key=f"quick_{client.id}")
+                d.key: render_custom_field(d, key="quick")
                 for d in custom_fields.list_definitions(session, "project")
             }
             if st.form_submit_button("Add project"):
@@ -73,35 +78,41 @@ with db() as session:
                         session, client, p_name, p_code, "", p_values
                     )
                     session.commit()
-                    st.session_state[f"send_project_{client.id}"] = new.id
+                    st.session_state["send_project"] = new.id
                     flash("success", f"Project {new.name} added and selected.")
                     st.rerun()
                 except ValueError as e:
                     session.rollback()
                     st.error(str(e))
 
-    projects = directory.list_projects(session, client)
-    contacts = directory.list_contacts(session, client)
+    projects = directory.list_projects(session, scope)
+    contacts = directory.list_contacts(session, scope)
     if not projects or not contacts:
-        st.info("This client needs at least one project and one contact.")
+        st.info(
+            "Add at least one project and one contact first (under **Clients, "
+            "projects and contacts**, or with the box above)."
+        )
         st.stop()
     col1, col2 = st.columns(2)
+    project_labels = {p.id: p.name for p in projects}
+    if st.session_state.get("send_project") not in project_labels:
+        st.session_state.pop("send_project", None)
     project_id = col1.selectbox(
         "Project",
-        [p.id for p in projects],
-        format_func={p.id: p.name for p in projects}.get,
-        key=f"send_project_{client.id}",
+        list(project_labels),
+        format_func=project_labels.get,
+        key="send_project",
     )
     project = next(p for p in projects if p.id == project_id)
     contact_labels = {
         c.id: c.name + (f" ({c.role})" if c.role else "") + f" - {c.email}"
         for c in contacts
     }
+    st.session_state["send_contacts"] = [
+        i for i in st.session_state.get("send_contacts", []) if i in contact_labels
+    ]
     contact_ids = col2.multiselect(
-        "To",
-        list(contact_labels),
-        format_func=contact_labels.get,
-        key=f"send_contacts_{client.id}",
+        "To", list(contact_labels), format_func=contact_labels.get, key="send_contacts"
     )
     chosen = [c for c in contacts if c.id in contact_ids]
 
