@@ -24,3 +24,10 @@ def test_save_render_and_restore_default():
 def test_unknown_placeholder_rejected():
     with pytest.raises(ValueError, match="Unknown placeholders"):
         cover.save_cover_note("en", "Hi {{ nope }}")
+
+
+def test_misspelt_part_of_a_placeholder_is_rejected_on_save(tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRETARY_DATA_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="nam"):
+        cover.save_cover_note("en", "Dear {{ contact.nam }}")
+    cover.save_cover_note("en", "Dear {{ contact.name }}, re {{ project.anything }}")

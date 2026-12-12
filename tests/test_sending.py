@@ -584,3 +584,16 @@ def test_html_letter_needs_the_pdf_engine(session, setup, monkeypatch):
     mts.store_letter_template("en", b"<div>{{ body }}</div>", "html")
     with pytest.raises(documents.RenderError, match="WeasyPrint"):
         sending.send(session, draft)
+
+
+def test_broken_email_note_does_not_burn_a_ref(session, setup, tmp_path):
+    handler, draft = setup
+    (tmp_path / "data" / "cover_notes.json").write_text(
+        '{"en": "Dear {{ contact.nam }}"}', encoding="utf-8"
+    )
+    with pytest.raises(documents.RenderError, match="nam"):
+        sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
+    assert handler.envelopes == []
+    draft.send_email = False  # the PDF-only path does not use the note
+    assert sending.send(session, draft).ref == "SRM/R18/001"

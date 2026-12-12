@@ -237,6 +237,8 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         documents.render_source(
             letter, trial.context, Path(tmp) / ("dry" + letter.suffix)
         )
+    if draft.send_email:  # a broken email note must not cost a reference number
+        cover.render_cover_note(draft.language, trial.context)
     if not allow_duplicate:
         _check_not_duplicate(session, draft, trial)
 
