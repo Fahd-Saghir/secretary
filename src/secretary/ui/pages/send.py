@@ -4,7 +4,15 @@ from pathlib import Path
 
 import streamlit as st
 
-from secretary.services import backup, custom_fields, directory, sending, smtp
+from secretary.db.models import Document
+from secretary.services import (
+    archive,
+    backup,
+    custom_fields,
+    directory,
+    sending,
+    smtp,
+)
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, render_custom_field, show_flash
 
@@ -21,6 +29,20 @@ def _split_addresses(text: str) -> list[str]:
 with db() as session:
     if message := backup.warning(session):
         st.caption(f"⚠️ {message}")
+
+    # the PDF made by the last "Only create the PDF", ready to download
+    if last := st.session_state.get("last_generated"):
+        made = session.get(Document, last)
+        path = archive.absolute(made.pdf_file) if made else None
+        if path and path.exists():
+            st.success(f"Last PDF: {made.ref} - {made.subject}")
+            st.download_button(
+                "Download the PDF",
+                path.read_bytes(),
+                path.name,
+                "application/pdf",
+                key="download_last",
+            )
 
     # ---- who -----------------------------------------------------------------
     clients = directory.list_clients(session)
@@ -87,10 +109,10 @@ with db() as session:
 
     projects = directory.list_projects(session, scope)
     contacts = directory.list_contacts(session, scope)
-    if not projects or not contacts:
+    if not projects:
         st.info(
-            "Add at least one project and one contact first (under **Clients, "
-            "projects and contacts**, or with the box above)."
+            "Add at least one project first (under **Clients, projects and "
+            "contacts**, or with the box above)."
         )
         st.stop()
     col1, col2 = st.columns(2)
@@ -111,8 +133,20 @@ with db() as session:
     st.session_state["send_contacts"] = [
         i for i in st.session_state.get("send_contacts", []) if i in contact_labels
     ]
+    output = st.radio(
+        "What should happen",
+        ["Email the PDF", "Only create the PDF"],
+        horizontal=True,
+        key="send_output",
+        help="'Only create the PDF' saves it in the archive and the Send log, "
+        "without sending any email.",
+    )
+    send_email = output == "Email the PDF"
     contact_ids = col2.multiselect(
-        "To", list(contact_labels), format_func=contact_labels.get, key="send_contacts"
+        "To" if send_email else "Addressed to (optional)",
+        list(contact_labels),
+        format_func=contact_labels.get,
+        key="send_contacts",
     )
     chosen = [c for c in contacts if c.id in contact_ids]
 
@@ -174,13 +208,15 @@ with db() as session:
             key=f"due{nonce}_{mt.id}",
         )
         params["due_date"] = due.isoformat() if due else ""
-    cc = _split_addresses(
-        st.text_input(
-            "CC (optional, comma separated)",
-            value=", ".join(mts.default_cc_list(mt)),
-            key=f"cc{nonce}_{mt.id}",
+    cc = []
+    if send_email:
+        cc = _split_addresses(
+            st.text_input(
+                "CC (optional, comma separated)",
+                value=", ".join(mts.default_cc_list(mt)),
+                key=f"cc{nonce}_{mt.id}",
+            )
         )
-    )
 
     draft = sending.Draft(
         client=client,
@@ -192,6 +228,7 @@ with db() as session:
         cc=cc,
         params=params,
         official=official,
+        send_email=send_email,
     )
     try:
         suggested_ref = sending.suggested_ref(session, draft)
@@ -248,8 +285,8 @@ with db() as session:
     if st.session_state.get("confirm_duplicate"):
         allow_again = st.checkbox("Send it again anyway")
 
-    if st.button("Send", type="primary"):
-        with st.spinner("Sending..."):
+    if st.button("Send email" if send_email else "Create PDF", type="primary"):
+        with st.spinner("Sending..." if send_email else "Creating the PDF..."):
             try:
                 doc = sending.send(session, draft, allow_duplicate=allow_again)
             except sending.DuplicateSendError as e:
@@ -259,8 +296,15 @@ with db() as session:
             except (ValueError, smtp.MissingPasswordError) as e:
                 st.error(str(e))
                 st.stop()
+        st.session_state.pop("last_generated", None)
         if doc.status == "sent":
             flash("success", f"Sent. Reference {doc.ref}.")
+        elif doc.status == "generated":
+            st.session_state["last_generated"] = doc.id
+            flash(
+                "success",
+                f"PDF created and archived (not emailed). Reference {doc.ref}.",
+            )
         elif doc.status == "partial":
             flash(
                 "error",
@@ -272,8 +316,9 @@ with db() as session:
         else:
             flash(
                 "error",
-                f"Not sent: {doc.error} Reference {doc.ref} was used and is "
-                "marked as failed in the Send log.",
+                f"{'Not sent' if send_email else 'Not created'}: {doc.error} "
+                f"Reference {doc.ref} was used and is marked as failed in the "
+                "Send log.",
             )
         st.session_state["confirm_duplicate"] = False
         st.session_state["nonce"] += 1

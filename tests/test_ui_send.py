@@ -83,7 +83,7 @@ def _send_once(handler):
     assert body.value == "Dear Sam Carter"
     assert next(t for t in at.text_input if t.label == "Subject").value == "NOC Tower"
 
-    next(b for b in at.button if b.label == "Send").click().run()
+    next(b for b in at.button if b.label == "Send email").click().run()
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
@@ -115,7 +115,7 @@ def test_bad_invoice_amount_is_explained_not_sent(app_data):
     at.run()
     assert not at.exception
     assert any("more than zero" in i.value for i in at.info)
-    assert not [b for b in at.button if b.label == "Send"]  # page stops before it
+    assert not [b for b in at.button if b.label == "Send email"]  # page stops before it
     assert handler.envelopes == []
 
 
@@ -127,10 +127,32 @@ def test_plain_type_has_no_amount_input(plain_data):
     assert not at.exception
     assert not [t for t in at.text_input if t.label == "Amount"]
     assert len(at.date_input) == 1  # only the letter date
-    next(b for b in at.button if b.label == "Send").click().run()
+    next(b for b in at.button if b.label == "Send email").click().run()
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
+
+
+def test_only_create_the_pdf_archives_it_without_emailing(plain_data):
+    handler, _ = plain_data
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+    next(r for r in at.radio if r.label == "What should happen").set_value(
+        "Only create the PDF"
+    )
+    at.run()
+    assert not [b for b in at.button if b.label == "Send email"]
+    assert not [t for t in at.text_input if t.label.startswith("CC")]
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert not at.exception and not at.error
+    assert any("PDF created and archived" in s.value for s in at.success)
+    assert any(d.label == "Download the PDF" for d in at.get("download_button"))
+    assert handler.envelopes == []
+    engine = make_engine()
+    with session_scope(engine) as s:
+        doc = s.scalars(select(Document)).one()
+        assert (doc.status, doc.ref) == ("generated", "SRM/R18/001")
+    engine.dispose()
 
 
 def test_not_ready_type_is_explained(app_data):
