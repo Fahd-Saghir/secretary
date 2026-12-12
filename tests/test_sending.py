@@ -99,6 +99,35 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
     assert doc.docx_file == "Acme/Marina Tower/2026/SRM_R18_001.docx"
 
 
+def test_pdf_only_archives_and_logs_without_emailing(session, setup, monkeypatch):
+    handler, draft = setup
+    monkeypatch.setattr(smtp, "get_password", lambda login: None)  # no password at all
+    draft.send_email = False
+    doc = sending.send(session, draft)
+
+    assert (doc.status, doc.error, doc.sent_at) == ("generated", "", None)
+    assert doc.ref == "SRM/R18/001" and doc.bcc_address == ""
+    assert handler.envelopes == []
+    assert archive.absolute(doc.pdf_file).exists()
+    assert archive.absolute(doc.docx_file).exists()
+    assert sending.STATUS_LABELS["generated"] in sending.STATUS_LABELS.values()
+
+    # the same reference counter is shared with emailed letters
+    draft.send_email = True
+    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
+    assert sending.send(session, draft, allow_duplicate=True).ref == "SRM/R18/002"
+
+
+def test_pdf_only_needs_no_contact_and_ignores_cc(session, setup):
+    _, draft = setup
+    draft.send_email, draft.contacts, draft.cc = False, [], ["not-an-email"]
+    doc = sending.send(session, draft)
+    assert (doc.status, doc.to_addresses, doc.cc_addresses) == ("generated", [], [])
+    draft.send_email = True
+    with pytest.raises(ValueError, match="at least one contact"):
+        sending.send(session, draft)
+
+
 def test_refs_increase_per_send_and_are_unique(session, setup):
     _, draft = setup
     first = sending.send(session, draft)

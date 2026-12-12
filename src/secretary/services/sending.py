@@ -60,6 +60,8 @@ class Draft:
     body: str | None = None  # text the user typed; None = use the message type text
     official: bool = True  # False = the letter is made without the stamp
     client: Client | None = None  # optional: only fills the letter's client fields
+    # True = email the PDF; False = only make the PDF, archive it and log it
+    send_email: bool = True
 
 
 @dataclass
@@ -82,12 +84,12 @@ def _validate(session: Session, draft: Draft) -> MessageTemplate:
     client, project, mt = draft.client, draft.project, draft.message_type
     if (client and client.archived) or project.archived or mt.archived:
         raise ValueError("The client, project and message type must all be active.")
-    if not draft.contacts:
+    if draft.send_email and not draft.contacts:
         raise ValueError("Choose at least one contact.")
     for contact in draft.contacts:
         if contact.archived:
             raise ValueError(f"{contact.name} is archived.")
-    for address in draft.cc:
+    for address in draft.cc if draft.send_email else []:
         if not valid_email(address):
             raise ValueError(f"CC: '{address}' is not a valid email address.")
     template = _template_for(draft)
@@ -172,6 +174,7 @@ def fingerprint(draft: Draft) -> str:
 
 STATUS_LABELS = {
     "sent": "Sent",
+    "generated": "PDF only (not emailed)",
     "partial": "Partly sent",
     "uncertain": "Unknown (check BCC)",
     "failed": "Failed",
@@ -215,13 +218,16 @@ def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> 
 
 
 def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Document:
-    """Send the message. Raises ValueError (or MissingPasswordError) if it cannot
-    even be attempted; nothing is recorded then. Once a ref is reserved, every
-    outcome, including failure, is recorded on the returned Document."""
-    settings = load_smtp(session)
-    settings.validate()
-    if not smtp.get_password(settings.login):
-        raise smtp.MissingPasswordError(smtp.credential_hint(settings.login))
+    """Send the message, or with `draft.send_email` False only make, archive and
+    log the PDF. Raises ValueError (or MissingPasswordError) if it cannot even be
+    attempted; nothing is recorded then. Once a ref is reserved, every outcome,
+    including failure, is recorded on the returned Document."""
+    settings = None
+    if draft.send_email:
+        settings = load_smtp(session)
+        settings.validate()
+        if not smtp.get_password(settings.login):
+            raise smtp.MissingPasswordError(smtp.credential_hint(settings.login))
     letter = mts.letter_path(draft.language)
     if not documents.pdf_engine_available(letter):
         raise documents.RenderError(documents.pdf_engine_missing_message(letter))
@@ -258,8 +264,8 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         subject=rendered.subject,
         body=rendered.body,
         to_addresses=[c.email for c in draft.contacts],
-        cc_addresses=list(draft.cc),
-        bcc_address=settings.bcc_address,
+        cc_addresses=list(draft.cc) if draft.send_email else [],
+        bcc_address=settings.bcc_address if settings else "",
         official=draft.official,
         docx_file=docx_file,
         pdf_file=pdf_file,
@@ -281,7 +287,10 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
 
 
 def _deliver(
-    session: Session, doc: Document, rendered: Rendered, settings: SmtpSettings
+    session: Session,
+    doc: Document,
+    rendered: Rendered,
+    settings: SmtpSettings | None,
 ) -> None:
     try:
         docx_path = archive.absolute(doc.docx_file)
@@ -298,6 +307,11 @@ def _deliver(
         )
         if files.pdf_path is None:
             raise documents.RenderError(files.pdf_error)
+        if settings is None:  # PDF only: kept in the archive, nothing is emailed
+            doc.status = "generated"
+            invoices.create_for_document(session, doc)
+            session.commit()
+            return
 
         rtl = doc.language in mts.RTL_LANGUAGES
         note = cover.render_cover_note(doc.language, rendered.context)
@@ -322,7 +336,7 @@ def _deliver(
     except Exception as e:  # noqa: BLE001 - the outcome must always be recorded
         session.rollback()  # the row and its content were committed earlier
         doc.status, doc.error = "failed", f"Sending failed ({type(e).__name__}): {e}"
-    if doc.status != "failed":  # it left the building, so it is a real invoice
+    if doc.status != "failed":  # it was issued, so it is a real invoice
         invoices.create_for_document(session, doc)
     session.commit()
 
