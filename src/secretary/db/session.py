@@ -18,9 +18,18 @@ from sqlalchemy.orm import Session, sessionmaker
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
+def _default_data_dir() -> Path:
+    """`data` next to the program, wherever it is started from. Starting from
+    another folder (a shortcut, a terminal) must never show an empty database."""
+    root = Path(__file__).resolve().parents[3]
+    if (root / "pyproject.toml").exists():  # running from the project folder
+        return root / "data"
+    return Path.cwd() / "data"
+
+
 def data_dir() -> Path:
     """Where the database and archive live. Override with SECRETARY_DATA_DIR."""
-    path = Path(os.environ.get("SECRETARY_DATA_DIR") or Path.cwd() / "data")
+    path = Path(os.environ.get("SECRETARY_DATA_DIR") or _default_data_dir())
     path.mkdir(parents=True, exist_ok=True)
     return path
 

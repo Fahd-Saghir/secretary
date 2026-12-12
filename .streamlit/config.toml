@@ -1,0 +1,22 @@
+# Brand theme. Kept in step with THEME in src/secretary/cli.py (a test checks
+# this), so the look is the same however the app is started.
+[theme]
+base = "light"
+primaryColor = "#1a3d7c"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#eef2f8"
+textColor = "#1b2433"
+baseRadius = "0.6rem"
+
+[theme.sidebar]
+backgroundColor = "#14305f"
+secondaryBackgroundColor = "#1d417f"
+textColor = "#ffffff"
+primaryColor = "#ffffff"
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Hides Streamlit's developer menu (Deploy, theme switcher, ...) from users.
+toolbarMode = "minimal"

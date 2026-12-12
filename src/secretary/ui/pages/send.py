@@ -1,4 +1,5 @@
 import datetime as dt
+import re
 import tempfile
 from pathlib import Path
 
@@ -20,6 +21,26 @@ st.title("Send")
 show_flash()
 st.session_state.setdefault("nonce", 0)  # changing it clears the typed fields
 nonce = st.session_state["nonce"]
+
+
+def _md(text: str) -> str:
+    """Escape text so that Streamlit's markdown shows it as typed."""
+    return re.sub(r"([\\`*_{}\[\]()#+!|<>~$&-])", r"\\\1", text)
+
+
+def _summary(draft, ref: str, rendered) -> list[tuple[str, str]]:
+    rows = [
+        ("To", ", ".join(f"{c.name} <{c.email}>" for c in draft.contacts)),
+        ("CC", ", ".join(draft.cc) or "(none)"),
+        ("Project", draft.project.name),
+        ("Subject", rendered.subject),
+        ("Reference", ref),
+        ("Date", draft.date.strftime("%d/%m/%Y")),
+        ("Letter", "Official (with stamp)" if draft.official else "Unofficial"),
+    ]
+    if draft.message_type.tracked_as_invoice:
+        rows.append(("Amount", str(draft.params.get("amount", ""))))
+    return rows
 
 
 def _split_addresses(text: str) -> list[str]:
@@ -184,7 +205,9 @@ with db() as session:
             horizontal=True,
             key=f"send_lang_{mt.id}_{default_language}",
         )
-    date = col4.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
+    date = (col4 if len(languages) > 1 else col3).date_input(
+        "Date", value=dt.date.today(), format="DD/MM/YYYY"
+    )
     official = st.radio(
         "Letter",
         ["Official (with stamp)", "Unofficial (no stamp)"],
@@ -285,7 +308,31 @@ with db() as session:
     if st.session_state.get("confirm_duplicate"):
         allow_again = st.checkbox("Send it again anyway")
 
-    if st.button("Send email" if send_email else "Create PDF", type="primary"):
+    wants_send = False
+    if send_email:
+        # a real email goes to a real authority: show what will happen first
+        if st.button("Send email", type="primary"):
+            st.session_state["confirm_send"] = (fingerprint, suggested_ref)
+        # tied to the reference too: if another tab used it, ask again
+        if st.session_state.get("confirm_send") == (fingerprint, suggested_ref):
+            with st.container(border=True):
+                st.markdown("**Please check, then confirm**")
+                st.markdown(
+                    "\n".join(
+                        f"- **{label}:** {_md(value)}"
+                        for label, value in _summary(draft, suggested_ref, rendered)
+                    )
+                )
+                yes, no = st.columns(2)
+                wants_send = yes.button("Yes, send now", type="primary", key="send_yes")
+                if no.button("Cancel", key="send_no"):
+                    st.session_state.pop("confirm_send", None)
+                    st.rerun()
+    else:
+        wants_send = st.button("Create PDF", type="primary")
+
+    if wants_send:
+        st.session_state.pop("confirm_send", None)
         with st.spinner("Sending..." if send_email else "Creating the PDF..."):
             try:
                 doc = sending.send(session, draft, allow_duplicate=allow_again)
@@ -321,5 +368,6 @@ with db() as session:
                 "Send log.",
             )
         st.session_state["confirm_duplicate"] = False
+        st.session_state.pop("_auto_backup_checked", None)  # back up soon if due
         st.session_state["nonce"] += 1
         st.rerun()

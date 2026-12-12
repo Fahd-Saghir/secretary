@@ -47,7 +47,7 @@ def test_login_falls_back_to_sender():
 
 def test_missing_password_gives_guide(monkeypatch):
     monkeypatch.setattr(smtp, "get_password", lambda login: None)
-    with pytest.raises(smtp.MissingPasswordError, match="keyring set secretary-smtp"):
+    with pytest.raises(smtp.MissingPasswordError, match="Settings > Email password"):
         smtp.send_test_email(_settings(25), "x@y.com")
 
 
@@ -134,3 +134,33 @@ def test_password_from_environment_wins(monkeypatch):
     assert smtp.get_password("me@test.com") == "from-env"
     assert smtp.password_is_set("me@test.com")
     assert smtp.get_password("") is None
+
+
+def test_set_password_roundtrip(monkeypatch):
+    stored = {}
+    monkeypatch.delenv("SECRETARY_SMTP_PASSWORD", raising=False)
+    monkeypatch.setattr(
+        smtp.keyring,
+        "set_password",
+        lambda svc, user, pw: stored.update({(svc, user): pw}),
+    )
+    monkeypatch.setattr(
+        smtp.keyring, "get_password", lambda svc, user: stored.get((svc, user))
+    )
+    smtp.set_password("me@test.com", "s3cret")
+    assert smtp.get_password("me@test.com") == "s3cret"
+    assert smtp.password_is_set("me@test.com")
+
+
+def test_set_password_validates_and_reports_keyring_errors(monkeypatch):
+    with pytest.raises(ValueError, match="Save the email settings"):
+        smtp.set_password("", "x")
+    with pytest.raises(ValueError, match="Type the password"):
+        smtp.set_password("me@test.com", "")
+
+    def broken(*_):
+        raise smtp.KeyringError("locked")
+
+    monkeypatch.setattr(smtp.keyring, "set_password", broken)
+    with pytest.raises(ValueError, match="could not be saved"):
+        smtp.set_password("me@test.com", "x")

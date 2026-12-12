@@ -72,7 +72,8 @@ def test_project_without_code_is_a_clear_error(session, parts):
 
 def test_project_code_must_be_safe_for_refs_and_file_names(session, parts):
     client, _, _, _ = parts
-    odd = directory.create_project(session, client, "Odd", "A B")
+    odd = directory.create_project(session, client, "Odd", "AB")
+    odd.code = "A B"  # a code saved before codes were checked when typed
     with pytest.raises(ValueError, match="only letters"):
         refs.suggest_ref(session, odd)
 

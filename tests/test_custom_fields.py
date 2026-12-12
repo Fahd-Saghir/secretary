@@ -139,3 +139,10 @@ def test_deleting_a_project_field_removes_its_values(session):
     assert p.custom_values == {}
     cf.create_definition(session, "project", "PO", "number")  # same key, new type
     assert directory.create_project(session, client, "S2").custom_values == {"po": ""}
+
+
+def test_project_field_cannot_be_named_like_a_dict_method(session):
+    with pytest.raises(ValueError, match="filled in by the program"):
+        cf.create_definition(session, "project", "Items", "text")
+    with pytest.raises(ValueError, match="filled in by the program"):
+        cf.create_definition(session, "project", "Values", "text")

@@ -36,6 +36,28 @@ def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
     return _limited(value, label, max_len)
 
 
+def _linkable_name(value: str, label: str, current: str | None = None) -> str:
+    """Names of clients and projects separate each other with ";" in Excel."""
+    value = _required(value, label)
+    if ";" in value and value != current:
+        raise ValueError(f"{label} cannot contain ';' (Excel links use it).")
+    return value
+
+
+def _project_code(value: str, current: str | None = None) -> str:
+    """The code ends up in reference numbers and file names, so a bad one is
+    refused when typed rather than when the first letter is sent."""
+    from secretary.services.refs import CODE_RE  # refs imports the models too
+
+    value = _limited(value.strip(), "Project code", CODE_MAX)
+    if value and value != current and not CODE_RE.match(value):
+        raise ValueError(
+            "The project code may use only letters, digits, - _ and . "
+            "(no spaces or slashes): it becomes part of the reference number."
+        )
+    return value
+
+
 def _limited(value: str, label: str, max_len: int) -> str:
     # SQLite does not enforce column lengths, so enforce them here.
     if len(value) > max_len:
@@ -108,7 +130,7 @@ def create_client(
     notes: str = "",
     address: str = "",
 ) -> Client:
-    name = _required(name, "Client name")
+    name = _linkable_name(name, "Client name")
     abbreviation = _abbreviation(abbreviation)
     _check_abbreviation_free(session, abbreviation)
     if find_duplicate(session, Client.name, name):
@@ -129,7 +151,7 @@ def update_client(
     notes: str,
     address: str = "",
 ) -> Client:
-    name = _required(name, "Client name")
+    name = _linkable_name(name, "Client name", client.name)
     if abbreviation.strip().upper() != client.abbreviation:  # leave old values be
         abbreviation = _abbreviation(abbreviation)
         _check_abbreviation_free(session, abbreviation, exclude_id=client.id)
@@ -296,8 +318,8 @@ def create_project(
 ) -> Project:
     """Add a project. `client` is optional: when given, the project is linked
     to it (more links can be set with set_links)."""
-    name = _required(name, "Project name")
-    code = _limited(code.strip(), "Project code", CODE_MAX)
+    name = _linkable_name(name, "Project name")
+    code = _project_code(code)
     if find_duplicate(session, Project.name, name):
         raise ValueError(_project_clash(name))
     project = Project(
@@ -322,8 +344,8 @@ def update_project(
     status: str,
     custom_values: dict,
 ) -> Project:
-    name = _required(name, "Project name")
-    code = _limited(code.strip(), "Project code", CODE_MAX)
+    name = _linkable_name(name, "Project name", project.name)
+    code = _project_code(code, project.code)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
     if find_duplicate(session, Project.name, name, exclude_id=project.id):

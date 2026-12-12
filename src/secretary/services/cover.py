@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+from collections import defaultdict
 
+from secretary.db.models import Client, Contact, Project
 from secretary.db.session import data_dir
 from secretary.services import custom_fields, documents
 
@@ -40,13 +43,32 @@ def get_cover_note(language: str) -> str:
     )
 
 
+def _sample_context(language: str) -> dict:
+    return documents.build_context(
+        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
+        Project(name="Sample Project", code="SP-01", notes="", custom_values={}),
+        [Contact(name="Sam Carter", email="sam@example.com", role="Engineer")],
+        dt.date.today(),
+        "SRM/SP-01/001",
+        "",
+        "",
+        {},
+        language,
+    )
+
+
 def save_cover_note(language: str, text: str) -> None:
-    """Empty text restores the default. Bad placeholders are rejected."""
+    """Empty text restores the default. Bad placeholders are rejected, including
+    a misspelt part such as {{ contact.nam }}."""
     text = text.strip()
     if text:
         unknown = documents.text_variables(text) - custom_fields.RESERVED_KEYS
         if unknown:
             raise ValueError("Unknown placeholders: " + ", ".join(sorted(unknown)))
+        context = _sample_context(language)
+        # project fields differ per installation, so any of them is accepted
+        context["project"] = defaultdict(str, context["project"])
+        documents.render_text(text, context)
     saved = _saved()
     if text:
         saved[language] = text

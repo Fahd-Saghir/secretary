@@ -21,9 +21,36 @@ THEME = {
 }
 
 
+def restore(folder: str) -> int:
+    from secretary.services import backup
+
+    print("The Secretary program must be closed while restoring.")
+    try:
+        kept = backup.restore_backup(folder)
+    except ValueError as e:
+        print(f"Restore failed: {e}")
+        return 1
+    print(f"Restored from {folder}.")
+    print(f"The data that was here before is kept in {kept}")
+    return 0
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["restore"]:
+        if len(sys.argv) != 3:
+            print('Usage: secretary restore "<backup folder>"')
+            sys.exit(2)
+        sys.exit(restore(sys.argv[2]))
     app = Path(__file__).parent / "ui" / "app.py"
-    sys.argv = ["streamlit", "run", str(app), "--browser.gatherUsageStats", "false"]
+    sys.argv = [
+        "streamlit",
+        "run",
+        str(app),
+        "--browser.gatherUsageStats",
+        "false",
+        "--client.toolbarMode",
+        "minimal",  # no Deploy button or developer menu for the user
+    ]
     for name, value in THEME.items():
         sys.argv += [f"--theme.{name}", value]
     if os.environ.get("SECRETARY_SERVER"):  # running on a server (Docker)

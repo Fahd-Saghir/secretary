@@ -26,20 +26,33 @@ def _fail(session, error: Exception) -> None:
     st.error(str(error))
 
 
-def _chosen(event, records: list, kind: str) -> list:
+def _gen() -> int:
+    """Changes after every successful save, so no widget keeps a selection or a
+    list of links from before: Streamlit would otherwise show stale values
+    and a later Save would silently undo the change."""
+    return st.session_state.get("_gen", 0)
+
+
+def _label(record) -> str:
+    """Name for a picker; contacts show their email so namesakes can be told apart."""
+    email = getattr(record, "email", "")
+    return record.name + (f" <{email}>" if email else "")
+
+
+def _chosen(event, records: list, kind: str, archived: bool) -> list:
     """The records to work on: the selected table rows, or else the one picked
     from the search box under the table. Empty when nothing is chosen."""
     rows = [records[i] for i in event.selection.rows if i < len(records)]
     if rows:
         return rows
-    labels = {r.id: r.name for r in records}
+    labels = {r.id: _label(r) for r in records}
     picked = st.selectbox(
         f"Or pick a {kind} to edit, archive or delete",
         list(labels),
         index=None,
         placeholder="Type to search...",
         format_func=labels.get,
-        key=f"edit_pick_{kind}",
+        key=f"edit_pick_{kind}_{_gen()}_{archived}",
     )
     return [r for r in records if r.id == picked]
 
@@ -50,13 +63,13 @@ def _names(records) -> str:
 
 def _link_picker(label: str, options: list, current: list, key: str) -> list:
     """A multiselect over records; returns the chosen records."""
-    labels = {r.id: r.name + (" (archived)" if r.archived else "") for r in options}
+    labels = {r.id: _label(r) + (" (archived)" if r.archived else "") for r in options}
     ids = st.multiselect(
         label,
         list(labels),
         default=[r.id for r in current if r.id in labels],
         format_func=labels.get,
-        key=key,
+        key=f"{key}_{_gen()}",
     )
     return [r for r in options if r.id in ids]
 
@@ -196,9 +209,9 @@ def _clients_tab(session, show_archived: bool) -> None:
         use_container_width=True,
         on_select="rerun",
         selection_mode="single-row",
-        key="clients_table",
+        key=f"clients_table_{_gen()}_{show_archived}",
     )
-    picked = _chosen(event, clients, "client")
+    picked = _chosen(event, clients, "client", show_archived)
     if not picked:
         st.caption("Click a row, or use the search box, to change its details.")
         return
@@ -258,6 +271,7 @@ def _move_projects_panel(session, projects: list[Project]) -> None:
         else "Move or link this project to other clients"
     )
     with st.expander(label, expanded=len(projects) > 1):
+        st.write("**Projects:** " + _names(projects))
         modes = {
             "add": "Also serve these clients (keep the current ones)",
             "replace": "Move: serve only these clients",
@@ -313,9 +327,9 @@ def _projects_tab(session, show_archived: bool) -> None:
         use_container_width=True,
         on_select="rerun",
         selection_mode="multi-row",
-        key="projects_table",
+        key=f"projects_table_{_gen()}_{show_archived}",
     )
-    chosen = _chosen(event, projects, "project")
+    chosen = _chosen(event, projects, "project", show_archived)
     if not chosen:
         st.caption(
             "Click a row, or use the search box, to change its details. Select several "
@@ -413,9 +427,9 @@ def _contacts_tab(session, show_archived: bool) -> None:
         use_container_width=True,
         on_select="rerun",
         selection_mode="single-row",
-        key="contacts_table",
+        key=f"contacts_table_{_gen()}_{show_archived}",
     )
-    picked = _chosen(event, contacts, "contact")
+    picked = _chosen(event, contacts, "contact", show_archived)
     if not picked:
         st.caption("Click a row, or use the search box, to change its details.")
         return
@@ -478,13 +492,16 @@ def _import_export_tab(session) -> None:
         "never removed. Nothing is deleted, and nothing is imported unless every "
         "row is valid."
     )
-    st.download_button(
-        "Export all to Excel",
-        transfer.export_workbook(session),
-        file_name="secretary-directory.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        icon=":material/download:",
-    )
+    if st.button("Prepare Excel file", icon=":material/table:"):
+        st.session_state["export_xlsx"] = transfer.export_workbook(session)
+    if st.session_state.get("export_xlsx"):
+        st.download_button(
+            "Download the Excel file",
+            st.session_state["export_xlsx"],
+            file_name="secretary-directory.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            icon=":material/download:",
+        )
     upload = st.file_uploader("Import an Excel file", type=["xlsx"], key="import_xlsx")
     if upload is not None and st.button("Import", type="primary"):
         report = transfer.import_workbook(session, upload.getvalue())
