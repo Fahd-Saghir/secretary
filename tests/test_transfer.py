@@ -315,3 +315,14 @@ def test_semicolon_is_refused_in_client_and_project_names(session):
         directory.create_client(session, "A; B")
     with pytest.raises(ValueError, match="cannot contain ';'"):
         directory.create_project(session, None, "A; B")
+
+
+def test_blank_project_field_cell_keeps_the_stored_value(session):
+    custom_fields.create_definition(session, "project", "PO number", "text")
+    project = directory.create_project(
+        session, None, "Mall", "B1", "", {"po_number": "77"}
+    )
+    session.flush()
+    data = _book(Projects=[["Name", "PO number"], ["Mall", ""]])
+    assert transfer.import_workbook(session, data).ok
+    assert project.custom_values["po_number"] == "77"

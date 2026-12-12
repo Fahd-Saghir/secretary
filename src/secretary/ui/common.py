@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -44,14 +45,17 @@ def auto_backup() -> None:
         with db() as session:
             if backup.is_due(session):
                 with st.spinner("Making the daily backup..."):
-                    backup.run_if_due(get_engine(), session)
-    except Exception:  # noqa: BLE001, S110 - a backup problem must never block the work
-        pass
+                    backup.run_backup(get_engine(), backup.load_folder(session))
+    except ValueError:
+        pass  # e.g. drive unplugged: Send shows the backup warning
+    except Exception:
+        logging.getLogger(__name__).exception("Automatic backup failed")
 
 
 def flash(kind: str, message: str) -> None:
     """Remember a message across the rerun that follows a form submit."""
     # every flash follows a saved change: forget table selections and pickers
+    # (on the Clients page that resets all three tabs together)
     st.session_state["_gen"] = st.session_state.get("_gen", 0) + 1
     st.session_state.pop("export_xlsx", None)
     st.session_state["_flash"] = (kind, message)

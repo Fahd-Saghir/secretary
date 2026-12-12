@@ -16,6 +16,8 @@ Early development.
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
+- Daily-use polish: the navy sidebar no longer depends on how the app is started, the email password is entered in Settings (no terminal), backups run by themselves once a day and can be restored with one command, Send asks for confirmation before emailing, Excel import never blanks stored values, and a typo in an email note can no longer use up reference numbers
+
 ## Requirements
 - Windows with Microsoft Word installed (used for PDF conversion)
 - [uv](https://docs.astral.sh/uv/)
@@ -28,13 +30,13 @@ uv run secretary
 Or double-click `launch.bat`. The app opens in your browser.
 
 ## Sending
-Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
+Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. A box then shows who it goes to, the subject and the reference number; press **Yes, send now** to confirm (or **Cancel**). The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
 
 For each letter choose **Email the PDF** (sent with a BCC copy) or **Only create the PDF**: the PDF is made, archived and logged with its reference number but nothing is emailed, and you can download it straight away. PDF-only letters need no SMTP settings or contact, and show as "PDF only (not emailed)" in the Send log.
 
 Reference numbers are the same for every message: `SRM/<project code>/<number>`, for example `SRM/R18/011`. Each project counts its own messages, across all message types, so every project needs a code. Choose **Official** (with the stamp) or **Unofficial** (no stamp) for each letter; to make the stamp optional, wrap it in `{% if official %}...{% endif %}` in the letter template (Word: `{%p if official %}` and `{%p endif %}` in their own paragraphs).
 
-**Clients, projects and contacts** are three separate lists on one page (tabs). None of them needs the others, but each can optionally be linked to any number of the others: a project can have several clients, a contact several clients and projects. A letter needs a project and at least one contact; the client is optional and only fills the letter's client name and address. Select several projects in the Projects tab to move them to another client, serve additional clients, or stop serving some, in one step. A client or project that was ever sent to can only be archived, not deleted; deleting a client only removes its links. **Import / export (Excel)** exports clients, contacts, projects and message types (subject and text per language) to one workbook and imports an edited one back (new rows are added, existing ones updated, links are written as names separated by `;` and only ever added, nothing is deleted).
+**Clients, projects and contacts** are three separate lists on one page (tabs). None of them needs the others, but each can optionally be linked to any number of the others: a project can have several clients, a contact several clients and projects. A letter needs a project and at least one contact; the client is optional and only fills the letter's client name and address. Select several projects in the Projects tab to move them to another client, serve additional clients, or stop serving some, in one step. A client or project that was ever sent to can only be archived, not deleted; deleting a client only removes its links. **Import / export (Excel)** exports clients, contacts, projects and message types (subject and text per language) to one workbook and imports an edited one back (new rows are added, existing ones updated, empty cells never erase what is stored, links are written as names separated by `;` and only ever added, nothing is deleted).
 
 **Invoices** lists every sent invoice-type message with outstanding and overdue totals. Mark one as paid when the money arrives.
 

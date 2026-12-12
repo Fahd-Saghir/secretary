@@ -245,7 +245,7 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
             raw = {
                 d.key: row[_field_header(d)]
                 for d in definitions
-                if _field_header(d) in row
+                if row.get(_field_header(d), "")  # a blank cell keeps the value
             }
             code, notes = row.get("Code", ""), row.get("Notes", "")
             existing = _project_by_name(session, row["Name"])

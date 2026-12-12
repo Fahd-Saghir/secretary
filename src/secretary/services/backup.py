@@ -119,7 +119,10 @@ def run_backup(
     partial = final.with_name(final.name + ".partial")
     previous = next(iter(list_backups(folder)), None)
     try:
-        partial.mkdir()
+        partial.mkdir()  # fails if another backup just took this name
+    except OSError as e:
+        raise ValueError(f"The backup could not be started: {e}") from None
+    try:
         for name in _COPIED_FOLDERS:
             source_dir = data_dir() / name
             if source_dir.exists():
@@ -243,6 +246,7 @@ def restore_backup(source: str | Path, now: dt.datetime | None = None) -> Path:
     names = ("secretary.db", *_COPIED_FOLDERS, *_COPIED_FILES)
     keep = target / f"before-restore-{(now or dt.datetime.now()).strftime(STAMP)}"
     moved: list[str] = []
+    copied: list[str] = []
     try:
         keep.mkdir()
         for name in names:
@@ -252,17 +256,18 @@ def restore_backup(source: str | Path, now: dt.datetime | None = None) -> Path:
         for name in names:
             if not (source / name).exists():
                 continue
+            copied.append(name)  # before copying: a half-copied folder is undone too
             if (source / name).is_dir():
                 shutil.copytree(source / name, target / name)
             else:
                 shutil.copy2(source / name, target / name)
     except OSError as e:
-        for name in names:  # undo: drop what was copied, put the old data back
+        for name in copied:  # undo: drop what was copied, put the old data back
             path = target / name
-            if name in moved and path.exists():
-                shutil.rmtree(
-                    path, ignore_errors=True
-                ) if path.is_dir() else path.unlink()
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path.exists():
+                path.unlink()
         for name in moved:
             if (keep / name).exists():
                 shutil.move(str(keep / name), str(target / name))

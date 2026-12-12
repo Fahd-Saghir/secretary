@@ -24,6 +24,7 @@ THEME = {
 def restore(folder: str) -> int:
     from secretary.services import backup
 
+    print("The Secretary program must be closed while restoring.")
     try:
         kept = backup.restore_backup(folder)
     except ValueError as e:

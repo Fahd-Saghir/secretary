@@ -169,3 +169,37 @@ def test_failed_restore_leaves_the_current_data_in_place(
         backup.restore_backup(made, now=NOW)
     assert (data / "archive" / "Acme" / "a.pdf").read_bytes() == b"pdf"
     assert (data / "templates" / "1.docx").exists()
+
+
+def test_a_second_backup_with_the_same_name_does_not_delete_the_first(
+    engine, data, tmp_path, monkeypatch
+):
+    out = tmp_path / "out"
+    first = backup.run_backup(engine, out, now=NOW)
+    partial = first.with_name(first.name + ".partial")
+    partial.mkdir()  # another backup is in progress under this very name
+    (partial / "marker").write_text("mine")
+    monkeypatch.setattr(backup, "_free_name", lambda folder, now: first)
+    with pytest.raises(ValueError, match="could not be started"):
+        backup.run_backup(engine, out, now=NOW)
+    assert (partial / "marker").read_text() == "mine"  # not cleaned up by the loser
+
+
+def test_failed_restore_also_removes_files_that_did_not_exist_before(
+    engine, data, tmp_path, monkeypatch
+):
+    made = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    (made / "cover_notes.json").write_text("{}", encoding="utf-8")
+    engine.dispose()
+    real = backup.shutil.copytree
+
+    def fail_on_templates(src, dst, *a, **k):
+        if str(dst).endswith("templates"):
+            raise OSError("locked")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(backup.shutil, "copytree", fail_on_templates)
+    with pytest.raises(ValueError, match="nothing was changed"):
+        backup.restore_backup(made, now=NOW)
+    assert not (data / "cover_notes.json").exists()
+    assert (data / "archive" / "Acme" / "a.pdf").exists()

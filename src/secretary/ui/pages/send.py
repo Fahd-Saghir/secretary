@@ -312,8 +312,9 @@ with db() as session:
     if send_email:
         # a real email goes to a real authority: show what will happen first
         if st.button("Send email", type="primary"):
-            st.session_state["confirm_send"] = fingerprint
-        if st.session_state.get("confirm_send") == fingerprint:
+            st.session_state["confirm_send"] = (fingerprint, suggested_ref)
+        # tied to the reference too: if another tab used it, ask again
+        if st.session_state.get("confirm_send") == (fingerprint, suggested_ref):
             with st.container(border=True):
                 st.markdown("**Please check, then confirm**")
                 st.markdown(
