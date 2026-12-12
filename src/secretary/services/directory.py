@@ -176,6 +176,29 @@ def set_links(
             setattr(record, name, list(value))
 
 
+LINK_MODES = ("add", "replace", "remove")
+
+
+def link_projects_to_clients(
+    projects: list[Project], clients: list[Client], mode: str
+) -> None:
+    """Change which clients several projects serve. `add` keeps their current
+    clients, `replace` makes the given clients the only ones (a move; an empty
+    list unlinks them all) and `remove` drops the given clients."""
+    if mode not in LINK_MODES:
+        raise ValueError(f"Unknown action '{mode}'.")
+    if mode != "replace" and not clients:
+        raise ValueError("Choose at least one client.")
+    for project in projects:
+        current = list(project.clients)
+        if mode == "add":
+            project.clients = current + [c for c in clients if c not in current]
+        elif mode == "remove":
+            project.clients = [c for c in current if c not in clients]
+        else:
+            project.clients = list(clients)
+
+
 # ---- contacts ---------------------------------------------------------------
 
 

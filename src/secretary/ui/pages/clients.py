@@ -26,10 +26,22 @@ def _fail(session, error: Exception) -> None:
     st.error(str(error))
 
 
-def _picked(event, records: list):
-    """The record whose table row is selected, if any."""
-    rows = event.selection.rows
-    return records[rows[0]] if rows and rows[0] < len(records) else None
+def _chosen(event, records: list, kind: str) -> list:
+    """The records to work on: the selected table rows, or else the one picked
+    from the search box under the table. Empty when nothing is chosen."""
+    rows = [records[i] for i in event.selection.rows if i < len(records)]
+    if rows:
+        return rows
+    labels = {r.id: r.name for r in records}
+    picked = st.selectbox(
+        f"Or pick a {kind} to edit, archive or delete",
+        list(labels),
+        index=None,
+        placeholder="Type to search...",
+        format_func=labels.get,
+        key=f"edit_pick_{kind}",
+    )
+    return [r for r in records if r.id == picked]
 
 
 def _names(records) -> str:
@@ -186,10 +198,12 @@ def _clients_tab(session, show_archived: bool) -> None:
         selection_mode="single-row",
         key="clients_table",
     )
-    client: Client | None = _picked(event, clients)
-    if client is None:
-        st.caption("Select a row to edit, archive or delete it.")
+    picked = _chosen(event, clients, "client")
+    if not picked:
+        st.caption("Click a row, or use the search box, to change its details.")
         return
+    client: Client = picked[0]
+    st.subheader(f"Edit {client.name}")
     with st.form(f"edit_client_{client.id}"):
         name = st.text_input("Company name", value=client.name)
         abbreviation = st.text_input("Abbreviation", value=client.abbreviation)
@@ -236,6 +250,42 @@ def _clients_tab(session, show_archived: bool) -> None:
             _fail(session, e)
 
 
+def _move_projects_panel(session, projects: list[Project]) -> None:
+    """Move or link the selected projects to other clients."""
+    label = (
+        f"Move or link the {len(projects)} selected projects to clients"
+        if len(projects) > 1
+        else "Move or link this project to other clients"
+    )
+    with st.expander(label, expanded=len(projects) > 1):
+        modes = {
+            "add": "Also serve these clients (keep the current ones)",
+            "replace": "Move: serve only these clients",
+            "remove": "Stop serving these clients",
+        }
+        mode = st.radio(
+            "What to do",
+            list(modes),
+            format_func=modes.get,
+            key=f"move_mode_{len(projects)}",
+        )
+        picked = _link_picker(
+            "Clients",
+            directory.list_clients(session, include_archived=True),
+            [],
+            f"move_clients_{'-'.join(str(p.id) for p in projects)}",
+        )
+        if st.button("Apply", type="primary", key="move_apply"):
+            try:
+                directory.link_projects_to_clients(projects, picked, mode)
+                session.commit()
+            except ValueError as e:
+                _fail(session, e)
+                return
+            flash("success", f"Updated {len(projects)} project(s).")
+            st.rerun()
+
+
 def _projects_tab(session, show_archived: bool) -> None:
     head = st.columns([6, 2], vertical_alignment="bottom")
     head[0].subheader("Projects")
@@ -262,13 +312,22 @@ def _projects_tab(session, show_archived: bool) -> None:
         hide_index=True,
         use_container_width=True,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="multi-row",
         key="projects_table",
     )
-    project: Project | None = _picked(event, projects)
-    if project is None:
-        st.caption("Select a row to edit, archive or delete it.")
+    chosen = _chosen(event, projects, "project")
+    if not chosen:
+        st.caption(
+            "Click a row, or use the search box, to change its details. Select several "
+            "rows to move or link them to clients in one go."
+        )
         return
+    _move_projects_panel(session, chosen)
+    if len(chosen) > 1:
+        st.caption("Select a single row to edit its details.")
+        return
+    project: Project = chosen[0]
+    st.subheader(f"Edit {project.name}")
     with st.form(f"edit_project_{project.id}"):
         name = st.text_input("Project name", value=project.name)
         code = st.text_input("Project code", value=project.code)
@@ -356,10 +415,12 @@ def _contacts_tab(session, show_archived: bool) -> None:
         selection_mode="single-row",
         key="contacts_table",
     )
-    contact: Contact | None = _picked(event, contacts)
-    if contact is None:
-        st.caption("Select a row to edit, archive or delete it.")
+    picked = _chosen(event, contacts, "contact")
+    if not picked:
+        st.caption("Click a row, or use the search box, to change its details.")
         return
+    contact: Contact = picked[0]
+    st.subheader(f"Edit {contact.name}")
     with st.form(f"edit_contact_{contact.id}"):
         name = st.text_input("Name", value=contact.name)
         email = st.text_input("Email", value=contact.email)

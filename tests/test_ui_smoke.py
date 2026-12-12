@@ -143,3 +143,77 @@ def test_deleting_a_client_asks_first_and_keeps_its_projects():
         assert s.scalars(select(Client)).all() == []
         assert len(directory.list_projects(s)) == 1
     engine.dispose()
+
+
+def test_selected_projects_can_be_moved_to_another_client_in_one_go():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        a = directory.create_client(s, "Acme")
+        directory.create_client(s, "Beta")
+        directory.create_project(s, a, "Alpha", "R1")
+        directory.create_project(s, a, "Bravo", "R2")
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["projects_table"] = {
+        "selection": {"rows": [0, 1], "columns": [], "cells": []}
+    }
+    at.run()
+    assert not at.exception
+    next(r for r in at.radio if r.label == "What to do").set_value("replace")
+    next(m for m in at.multiselect if m.label == "Clients").select(2)  # Beta
+    at.run()
+    next(b for b in at.button if b.label == "Apply").click().run()
+    assert not at.exception and not at.error
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert [[c.name for c in p.clients] for p in directory.list_projects(s)] == [
+            ["Beta"],
+            ["Beta"],
+        ]
+    engine.dispose()
+
+
+def _edit_page(pick_key, record_id):
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state[pick_key] = record_id
+    return at.run()
+
+
+def test_contact_details_and_links_can_be_changed():
+    _seed_directory()
+    at = _edit_page("edit_pick_contact", 1)
+    assert not at.exception
+    next(t for t in at.text_input if t.label == "Email").input("new@x.com")
+    next(t for t in at.text_input if t.label == "Role").input("Director")
+    next(m for m in at.multiselect if m.label == "Clients").unselect(
+        1
+    )  # no longer Acme's
+    next(b for b in at.button if b.label == "Save contact").click().run()
+    assert not at.exception and not at.error
+    engine = make_engine()
+    with session_scope(engine) as s:
+        contact = directory.list_contacts(s)[0]
+        assert (contact.email, contact.role, contact.clients) == (
+            "new@x.com",
+            "Director",
+            [],
+        )
+    engine.dispose()
+
+
+def test_project_code_and_client_details_can_be_changed():
+    _seed_directory()
+    at = _edit_page("edit_pick_project", 1)
+    next(t for t in at.text_input if t.label == "Project code").input("R99")
+    next(b for b in at.button if b.label == "Save project").click().run()
+    assert not at.exception and not at.error
+    at = _edit_page("edit_pick_client", 1)
+    next(t for t in at.text_input if t.label == "Abbreviation").input("AC")
+    next(b for b in at.button if b.label == "Save client").click().run()
+    assert not at.exception and not at.error
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert directory.list_projects(s)[0].code == "R99"
+        assert directory.list_clients(s)[0].abbreviation == "AC"
+    engine.dispose()
