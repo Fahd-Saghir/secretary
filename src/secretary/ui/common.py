@@ -55,11 +55,15 @@ def flash(kind: str, message: str) -> None:
 
 
 def show_flash() -> None:
+    """Show the message left by flash(). Also as a toast: the page keeps its
+    scroll position after a rerun, so a banner at the top can be out of sight."""
     kind, message = st.session_state.pop("_flash", (None, None))
     if kind == "success":
         st.success(message)
+        st.toast(message, icon=":material/check_circle:")
     elif kind == "error":
         st.error(message)
+        st.toast(message, icon=":material/error:", duration="long")
 
 
 def confirm_delete(key: str, what: str) -> bool:

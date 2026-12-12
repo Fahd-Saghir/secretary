@@ -68,6 +68,15 @@ def plain_data(tmp_path, monkeypatch, smtp_server):
     st.cache_resource.clear()
 
 
+def _confirm_and_send(at, handler):
+    """Send email asks for confirmation first; nothing goes out until it is given."""
+    next(b for b in at.button if b.label == "Send email").click().run()
+    assert not at.exception and not at.error
+    assert handler.envelopes == []
+    assert any("Yes, send now" == b.label for b in at.button)
+    return next(b for b in at.button if b.label == "Yes, send now").click().run()
+
+
 def _send_once(handler):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
@@ -83,7 +92,7 @@ def _send_once(handler):
     assert body.value == "Dear Sam Carter"
     assert next(t for t in at.text_input if t.label == "Subject").value == "NOC Tower"
 
-    next(b for b in at.button if b.label == "Send email").click().run()
+    _confirm_and_send(at, handler)
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
@@ -127,10 +136,24 @@ def test_plain_type_has_no_amount_input(plain_data):
     assert not at.exception
     assert not [t for t in at.text_input if t.label == "Amount"]
     assert len(at.date_input) == 1  # only the letter date
-    next(b for b in at.button if b.label == "Send email").click().run()
+    _confirm_and_send(at, handler)
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
     assert len(handler.envelopes) == 1
+
+
+def test_cancelling_the_confirmation_sends_nothing(plain_data):
+    handler, _ = plain_data
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    at.multiselect[0].select(1)
+    at.run()
+    next(b for b in at.button if b.label == "Send email").click().run()
+    shown = " ".join(m.value for m in at.markdown)
+    assert "Sam Carter" in shown and "SRM/R18/001" in shown
+    next(b for b in at.button if b.label == "Cancel").click().run()
+    assert not at.exception
+    assert not [b for b in at.button if b.label == "Yes, send now"]
+    assert handler.envelopes == []
 
 
 def test_only_create_the_pdf_archives_it_without_emailing(plain_data):
