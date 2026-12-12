@@ -131,7 +131,7 @@ def test_clients_page_lists_the_three_kinds_with_their_links():
 def test_deleting_a_client_asks_first_and_keeps_its_projects():
     _seed_directory()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    _select_row(at, "clients_table")
+    _select_row(at, "clients_table_0_False")
     at.run()
     assert not at.exception
     next(b for b in at.button if b.label.startswith("Delete client")).click().run()
@@ -155,7 +155,7 @@ def test_selected_projects_can_be_moved_to_another_client_in_one_go():
         directory.create_project(s, a, "Bravo", "R2")
     engine.dispose()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    at.session_state["projects_table"] = {
+    at.session_state["projects_table_0_False"] = {
         "selection": {"rows": [0, 1], "columns": [], "cells": []}
     }
     at.run()
@@ -182,7 +182,7 @@ def _edit_page(pick_key, record_id):
 
 def test_contact_details_and_links_can_be_changed():
     _seed_directory()
-    at = _edit_page("edit_pick_contact", 1)
+    at = _edit_page("edit_pick_contact_0_False", 1)
     assert not at.exception
     next(t for t in at.text_input if t.label == "Email").input("new@x.com")
     next(t for t in at.text_input if t.label == "Role").input("Director")
@@ -204,11 +204,11 @@ def test_contact_details_and_links_can_be_changed():
 
 def test_project_code_and_client_details_can_be_changed():
     _seed_directory()
-    at = _edit_page("edit_pick_project", 1)
+    at = _edit_page("edit_pick_project_0_False", 1)
     next(t for t in at.text_input if t.label == "Project code").input("R99")
     next(b for b in at.button if b.label == "Save project").click().run()
     assert not at.exception and not at.error
-    at = _edit_page("edit_pick_client", 1)
+    at = _edit_page("edit_pick_client_0_False", 1)
     next(t for t in at.text_input if t.label == "Abbreviation").input("AC")
     next(b for b in at.button if b.label == "Save client").click().run()
     assert not at.exception and not at.error
@@ -217,3 +217,34 @@ def test_project_code_and_client_details_can_be_changed():
         assert directory.list_projects(s)[0].code == "R99"
         assert directory.list_clients(s)[0].abbreviation == "AC"
     engine.dispose()
+
+
+def test_after_saving_the_edit_form_closes_and_links_are_fresh():
+    _seed_directory()
+    at = _edit_page("edit_pick_contact_0_False", 1)
+    next(t for t in at.text_input if t.label == "Role").input("Director")
+    next(b for b in at.button if b.label == "Save contact").click().run()
+    assert not at.exception and not at.error
+    # no row stays selected, so nothing stale can be edited or saved by mistake
+    assert not [b for b in at.button if b.label == "Save contact"]
+    assert at.session_state["_gen"] == 1
+
+
+def test_contact_pickers_show_the_email_to_tell_namesakes_apart():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        directory.create_contact(s, None, "Mohammed Ali", "m1@x.com")
+        directory.create_contact(s, None, "Mohammed Ali", "m2@y.com")
+        directory.create_client(s, "Acme")
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_table_0_False"] = {
+        "selection": {"rows": [0], "columns": [], "cells": []}
+    }
+    at.run()
+    picker = next(m for m in at.multiselect if m.label == "Contacts")
+    assert sorted(picker.options) == [
+        "Mohammed Ali <m1@x.com>",
+        "Mohammed Ali <m2@y.com>",
+    ]

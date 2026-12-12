@@ -51,6 +51,9 @@ def auto_backup() -> None:
 
 def flash(kind: str, message: str) -> None:
     """Remember a message across the rerun that follows a form submit."""
+    # every flash follows a saved change: forget table selections and pickers
+    st.session_state["_gen"] = st.session_state.get("_gen", 0) + 1
+    st.session_state.pop("export_xlsx", None)
     st.session_state["_flash"] = (kind, message)
 
 
