@@ -90,7 +90,9 @@ def _send_once(handler):
     assert not at.exception
     body = next(t for t in at.text_area if t.label.startswith("Text"))
     assert body.value == "Dear Sam Carter"
-    assert next(t for t in at.text_input if t.label == "Subject").value == "NOC Tower"
+    assert (
+        next(t for t in at.text_input if t.label == "Subject line").value == "NOC Tower"
+    )
 
     _confirm_and_send(at, handler)
     assert not at.exception and not at.error
@@ -160,7 +162,7 @@ def test_only_create_the_pdf_archives_it_without_emailing(plain_data):
     handler, _ = plain_data
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
-    next(r for r in at.radio if r.label == "What should happen").set_value(
+    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
         "Only create the PDF"
     )
     at.run()
@@ -205,3 +207,34 @@ def test_invoice_dashboard_and_marking_paid(app_data):
     assert not at.exception and not at.error
     assert any("marked as paid" in s.value for s in at.success)
     assert at.metric[0].value == "0.00"
+
+
+def test_any_contact_can_be_written_to_about_any_project(plain_data):
+    """The client is only filed with the letter; it never limits the choices."""
+    handler, _ = plain_data
+    engine = make_engine()
+    with session_scope(engine) as s:
+        other = directory.create_client(s, "Other Co")
+        directory.create_contact(s, other, "Lina Hart", "lina@y.com")  # id 2
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+    # contacts are listed without a client having been chosen, linked or not
+    assert len(at.multiselect[0].options) == 2
+    assert at.title[0].value == "Create a letter"
+    at.multiselect[0].select(2)  # Lina belongs to Other Co, the project to Acme
+    at.run()
+    assert not at.exception
+    _confirm_and_send(at, handler)
+    assert not at.exception and not at.error
+    assert len(handler.envelopes) == 1
+    assert "lina@y.com" in handler.envelopes[0].rcpt_tos
+    engine = make_engine()
+    with session_scope(engine) as s:
+        doc = s.scalars(select(Document)).one()
+        assert doc.client.name == "Acme"  # the project's only client is the default
+    engine.dispose()
+    # and it can be changed or left out
+    at2 = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    box = next(b for b in at2.selectbox if b.label == "Client (optional)")
+    assert box.value == 1 and "Other Co" in box.options

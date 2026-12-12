@@ -9,7 +9,7 @@ auto_backup()
 
 pages = {
     "Write": [
-        st.Page("pages/send.py", title="Send a letter", icon="✉️", default=True),
+        st.Page("pages/send.py", title="Create a letter", icon="✉️", default=True),
     ],
     "History": [
         st.Page("pages/timeline.py", title="Timeline", icon="🕘"),

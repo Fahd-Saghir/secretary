@@ -11,7 +11,7 @@ Early development.
 - M2 message types and documents: message types, English/Arabic Word templates, email text, test render to Word and PDF: done
 - M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
 - M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
-- M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Send page: done
+- M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Create a letter page: done
 - M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, recipient comes from client/project/contact, Send asks only for the date (and amount for invoices): done. Follow-up round: fixed reference `SRM/<project code>/<number>`, official/unofficial stamp switch, independent, optionally linked clients, projects and contacts with delete and Excel import/export, a simpler message type page. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
@@ -30,7 +30,7 @@ uv run secretary
 Or double-click `launch.bat`. The app opens in your browser.
 
 ## Sending
-Open **Send** (the first page). Choose the client, project, recipients and message type, fill in the fields, and press **Send**. A box then shows who it goes to, the subject and the reference number; press **Yes, send now** to confirm (or **Cancel**). The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
+Open **Create a letter** (the first page) and work down the page: choose whether to send the PDF by email or only create it, set the date, pick the contact, the project and the subject, fill in the remaining fields, and press **Send email** (or **Create PDF**). Every contact and every project is always available; the optional **Client** at the bottom is only filed with the letter and never limits the choices. A box then shows who it goes to, the subject and the reference number; press **Yes, send now** to confirm (or **Cancel**). The Word file and PDF are saved under `data/archive/<Client>/<Project>/<Year>/`, and every attempt, including failures, appears in **Send log**. A failed send still uses up its reference number; it is marked as failed in the log and the number is never reused.
 
 For each letter choose **Email the PDF** (sent with a BCC copy) or **Only create the PDF**: the PDF is made, archived and logged with its reference number but nothing is emailed, and you can download it straight away. PDF-only letters need no SMTP settings or contact, and show as "PDF only (not emailed)" in the Send log.
 
@@ -43,7 +43,7 @@ Reference numbers are the same for every message: `SRM/<project code>/<number>`,
 **Timeline** shows everything sent to one client, or to one project, newest first, with filters for message type, status and dates. Open a row to see the full email, recipients and the saved files.
 
 ## Backup
-Under **Settings > Backup**, choose a folder on another drive or a USB stick. From then on the program makes a backup by itself, at most once a day, whenever you use it; **Back up now** makes one on demand. Each backup is a new dated folder holding the database, the archive of sent documents, the templates and the email notes. Old backups are never deleted. Files that did not change since the previous backup are shared with it (on NTFS drives), so daily backups of a big archive take very little extra space. The Send page warns when no backup exists or the last one is older than 14 days. The email password is not part of the backups: it stays in the Windows credential store.
+Under **Settings > Backup**, choose a folder on another drive or a USB stick. From then on the program makes a backup by itself, at most once a day, whenever you use it; **Back up now** makes one on demand. Each backup is a new dated folder holding the database, the archive of sent documents, the templates and the email notes. Old backups are never deleted. Files that did not change since the previous backup are shared with it (on NTFS drives), so daily backups of a big archive take very little extra space. The Create a letter page warns when no backup exists or the last one is older than 14 days. The email password is not part of the backups: it stays in the Windows credential store.
 
 To restore: close the app, then in a terminal in the project folder run
 ```powershell

@@ -17,7 +17,7 @@ from secretary.services import (
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, render_custom_field, show_flash
 
-st.title("Send")
+st.title("Create a letter")
 show_flash()
 st.session_state.setdefault("nonce", 0)  # changing it clears the typed fields
 nonce = st.session_state["nonce"]
@@ -33,7 +33,7 @@ def _summary(draft, ref: str, rendered) -> list[tuple[str, str]]:
         ("To", ", ".join(f"{c.name} <{c.email}>" for c in draft.contacts)),
         ("CC", ", ".join(draft.cc) or "(none)"),
         ("Project", draft.project.name),
-        ("Subject", rendered.subject),
+        ("Subject line", rendered.subject),
         ("Reference", ref),
         ("Date", draft.date.strftime("%d/%m/%Y")),
         ("Letter", "Official (with stamp)" if draft.official else "Unofficial"),
@@ -65,26 +65,66 @@ with db() as session:
                 key="download_last",
             )
 
-    # ---- who -----------------------------------------------------------------
-    clients = directory.list_clients(session)
-    client_names = {0: "(no client)", **{c.id: c.name for c in clients}}
-    col0, col00 = st.columns([3, 2], vertical_alignment="bottom")
-    client_id = col0.selectbox(
-        "Client (optional)", list(client_names), format_func=client_names.get
-    )
-    client = next((c for c in clients if c.id == client_id), None)
-    only_linked = False
-    if client:
-        only_linked = col00.checkbox(
-            "Only linked projects and contacts",
-            value=True,
-            key="send_only_linked",
-            help="Untick to choose from every project and contact.",
-        )
-    scope = client if only_linked else None
+    # a contact or project added with the box below is selected on the next run
+    # (it has to happen before the pickers are drawn)
+    if new_contact := st.session_state.pop("_new_contact", None):
+        st.session_state["send_contacts"] = [
+            *st.session_state.get("send_contacts", []),
+            new_contact,
+        ]
+    if new_project := st.session_state.pop("_new_project", None):
+        st.session_state["send_project"] = new_project
 
-    # ---- add a contact or project without leaving this screen ---------------
-    with st.expander("Add a contact or project"):
+    # ---- 1. create the PDF, or send it by email ---------------------------------
+    output = st.radio(
+        "What do you want to do?",
+        ["Send email with the PDF", "Only create the PDF"],
+        horizontal=True,
+        key="send_output",
+        help="'Only create the PDF' saves it in the archive and the Send log, "
+        "without sending any email.",
+    )
+    send_email = output == "Send email with the PDF"
+
+    # ---- 2. date ---------------------------------------------------------------
+    date = st.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
+
+    # ---- 3. contact (every contact: the client does not limit the choice) ------
+    contacts = directory.list_contacts(session)
+    contact_labels = {
+        c.id: c.name + (f" ({c.role})" if c.role else "") + f" - {c.email}"
+        for c in contacts
+    }
+    st.session_state["send_contacts"] = [
+        i for i in st.session_state.get("send_contacts", []) if i in contact_labels
+    ]
+    contact_ids = st.multiselect(
+        "Contact (to)" if send_email else "Contact (addressed to, optional)",
+        list(contact_labels),
+        format_func=contact_labels.get,
+        key="send_contacts",
+    )
+    chosen = [c for c in contacts if c.id in contact_ids]
+
+    # ---- 4. project (every project) --------------------------------------------
+    projects = directory.list_projects(session)
+    project = None
+    if projects:
+        project_labels = {p.id: p.name for p in projects}
+        if st.session_state.get("send_project") not in project_labels:
+            st.session_state.pop("send_project", None)
+        project_id = st.selectbox(
+            "Project",
+            list(project_labels),
+            format_func=project_labels.get,
+            key="send_project",
+        )
+        project = next(p for p in projects if p.id == project_id)
+    else:
+        st.info("Add at least one project first (with the box below).")
+
+    # ---- add a contact or project without leaving this screen ------------------
+    with st.expander("Add a new contact or project"):
         contact_tab, project_tab = st.tabs(["New contact", "New project"])
         with contact_tab, st.form("quick_contact", clear_on_submit=True):
             c_name = st.text_input("Name")
@@ -98,11 +138,10 @@ with db() as session:
             if st.form_submit_button("Add contact"):
                 try:
                     new = directory.create_contact(
-                        session, client, c_name, c_email, c_role, c_language
+                        session, None, c_name, c_email, c_role, c_language
                     )
                     session.commit()
-                    key = "send_contacts"
-                    st.session_state[key] = [*st.session_state.get(key, []), new.id]
+                    st.session_state["_new_contact"] = new.id
                     flash("success", f"Contact {new.name} added and selected.")
                     st.rerun()
                 except ValueError as e:
@@ -118,66 +157,25 @@ with db() as session:
             if st.form_submit_button("Add project"):
                 try:
                     new = directory.create_project(
-                        session, client, p_name, p_code, "", p_values
+                        session, None, p_name, p_code, "", p_values
                     )
                     session.commit()
-                    st.session_state["send_project"] = new.id
+                    st.session_state["_new_project"] = new.id
                     flash("success", f"Project {new.name} added and selected.")
                     st.rerun()
                 except ValueError as e:
                     session.rollback()
                     st.error(str(e))
-
-    projects = directory.list_projects(session, scope)
-    contacts = directory.list_contacts(session, scope)
-    if not projects:
-        st.info(
-            "Add at least one project first (under **Clients, projects and "
-            "contacts**, or with the box above)."
-        )
+    if project is None:
         st.stop()
-    col1, col2 = st.columns(2)
-    project_labels = {p.id: p.name for p in projects}
-    if st.session_state.get("send_project") not in project_labels:
-        st.session_state.pop("send_project", None)
-    project_id = col1.selectbox(
-        "Project",
-        list(project_labels),
-        format_func=project_labels.get,
-        key="send_project",
-    )
-    project = next(p for p in projects if p.id == project_id)
-    contact_labels = {
-        c.id: c.name + (f" ({c.role})" if c.role else "") + f" - {c.email}"
-        for c in contacts
-    }
-    st.session_state["send_contacts"] = [
-        i for i in st.session_state.get("send_contacts", []) if i in contact_labels
-    ]
-    output = st.radio(
-        "What should happen",
-        ["Email the PDF", "Only create the PDF"],
-        horizontal=True,
-        key="send_output",
-        help="'Only create the PDF' saves it in the archive and the Send log, "
-        "without sending any email.",
-    )
-    send_email = output == "Email the PDF"
-    contact_ids = col2.multiselect(
-        "To" if send_email else "Addressed to (optional)",
-        list(contact_labels),
-        format_func=contact_labels.get,
-        key="send_contacts",
-    )
-    chosen = [c for c in contacts if c.id in contact_ids]
 
-    # ---- what ----------------------------------------------------------------
+    # ---- 5. subject ------------------------------------------------------------
     types = {t.id: t for t in mts.list_message_types(session)}
     if not types:
-        st.info("Set up a message type first under **Message types**.")
+        st.info("Set up a subject first under **Message types**.")
         st.stop()
     type_id = st.selectbox(
-        "Message type",
+        "Subject",
         list(types),
         format_func=lambda i: types[i].name,
         key="send_type",
@@ -186,16 +184,17 @@ with db() as session:
     languages = mts.ready_languages(mt)
     if not languages:
         st.warning(
-            "This message type is not ready to send yet:\n\n"
+            "This subject is not ready to send yet:\n\n"
             + "\n".join(f"- {p}" for p in mts.check_message_type(mt))
         )
         st.stop()
-    col3, col4 = st.columns(2)
+
+    # ---- the details that follow from those choices -----------------------------
     language = languages[0]
     if len(languages) > 1:
         wanted = {c.language for c in chosen}
         default_language = wanted.pop() if len(wanted) == 1 else ""
-        language = col3.radio(
+        language = st.radio(
             "Language",
             languages,
             index=languages.index(default_language)
@@ -205,9 +204,6 @@ with db() as session:
             horizontal=True,
             key=f"send_lang_{mt.id}_{default_language}",
         )
-    date = (col4 if len(languages) > 1 else col3).date_input(
-        "Date", value=dt.date.today(), format="DD/MM/YYYY"
-    )
     official = st.radio(
         "Letter",
         ["Official (with stamp)", "Unofficial (no stamp)"],
@@ -241,6 +237,22 @@ with db() as session:
             )
         )
 
+    # the client is only filed with the letter: it fills the client name and address
+    # and names the archive folder, and never limits the contacts or projects
+    clients = directory.list_clients(session)
+    client_names = {0: "(no client)", **{c.id: c.name for c in clients}}
+    linked = [c.id for c in project.clients if c.id in client_names]
+    client_id = st.selectbox(
+        "Client (optional)",
+        list(client_names),
+        format_func=client_names.get,
+        index=list(client_names).index(linked[0]) if len(linked) == 1 else 0,
+        key=f"send_client_{project.id}",
+        help="Only fills the client name and address in the letter and names the "
+        "archive folder. It does not limit the contacts or projects you can pick.",
+    )
+    client = next((c for c in clients if c.id == client_id), None)
+
     draft = sending.Draft(
         client=client,
         project=project,
@@ -267,7 +279,7 @@ with db() as session:
         st.info(str(e))  # usually: the invoice amount is still empty
         st.stop()
     text = st.text_area(
-        "Text (fixed for this message type; edit it here for this letter only)",
+        "Text (fixed for this subject; edit it here for this letter only)",
         value=default_body,
         height=200,
         key=f"body{nonce}_{mt.id}_{language}_{hash(default_body)}",
@@ -278,7 +290,7 @@ with db() as session:
     except ValueError as e:
         st.info(str(e))
         st.stop()
-    st.text_input("Subject", value=rendered.subject, disabled=True)
+    st.text_input("Subject line", value=rendered.subject, disabled=True)
     st.caption(f"Reference number: {suggested_ref} (confirmed when you press Send)")
 
     # ---- preview and send ----------------------------------------------------
