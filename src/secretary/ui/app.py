@@ -1,6 +1,9 @@
 import streamlit as st
 
+from secretary.ui import style
+
 st.set_page_config(page_title="Secretary", page_icon="✉️", layout="wide")
+style.apply()
 
 pages = {
     "Write": [
