@@ -236,6 +236,42 @@ def _clients_tab(session, show_archived: bool) -> None:
             _fail(session, e)
 
 
+def _move_projects_panel(session, projects: list[Project]) -> None:
+    """Move or link the selected projects to other clients."""
+    label = (
+        f"Move or link the {len(projects)} selected projects to clients"
+        if len(projects) > 1
+        else "Move or link this project to other clients"
+    )
+    with st.expander(label, expanded=len(projects) > 1):
+        modes = {
+            "add": "Also serve these clients (keep the current ones)",
+            "replace": "Move: serve only these clients",
+            "remove": "Stop serving these clients",
+        }
+        mode = st.radio(
+            "What to do",
+            list(modes),
+            format_func=modes.get,
+            key=f"move_mode_{len(projects)}",
+        )
+        picked = _link_picker(
+            "Clients",
+            directory.list_clients(session, include_archived=True),
+            [],
+            f"move_clients_{'-'.join(str(p.id) for p in projects)}",
+        )
+        if st.button("Apply", type="primary", key="move_apply"):
+            try:
+                directory.link_projects_to_clients(projects, picked, mode)
+                session.commit()
+            except ValueError as e:
+                _fail(session, e)
+                return
+            flash("success", f"Updated {len(projects)} project(s).")
+            st.rerun()
+
+
 def _projects_tab(session, show_archived: bool) -> None:
     head = st.columns([6, 2], vertical_alignment="bottom")
     head[0].subheader("Projects")
@@ -262,13 +298,21 @@ def _projects_tab(session, show_archived: bool) -> None:
         hide_index=True,
         use_container_width=True,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="multi-row",
         key="projects_table",
     )
-    project: Project | None = _picked(event, projects)
-    if project is None:
-        st.caption("Select a row to edit, archive or delete it.")
+    chosen = [projects[i] for i in event.selection.rows if i < len(projects)]
+    if not chosen:
+        st.caption(
+            "Select a row to edit, archive or delete it. Select several rows to "
+            "move or link them to clients in one go."
+        )
         return
+    _move_projects_panel(session, chosen)
+    if len(chosen) > 1:
+        st.caption("Select a single row to edit it.")
+        return
+    project: Project = chosen[0]
     with st.form(f"edit_project_{project.id}"):
         name = st.text_input("Project name", value=project.name)
         code = st.text_input("Project code", value=project.code)

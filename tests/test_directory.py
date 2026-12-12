@@ -181,3 +181,30 @@ def test_name_of_only_marks_is_rejected(session):
 @pytest.mark.parametrize("bad", ["a,b@x.com", "<a@x.com>", "a;b@x.com", "a@x.c,om"])
 def test_emails_that_break_address_lists_are_invalid(bad):
     assert not directory.valid_email(bad)
+
+
+def test_projects_can_be_moved_or_linked_to_other_clients_in_bulk(session):
+    a = directory.create_client(session, "A")
+    b = directory.create_client(session, "B")
+    c = directory.create_client(session, "C")
+    p1 = directory.create_project(session, a, "P1")
+    p2 = directory.create_project(session, a, "P2")
+
+    directory.link_projects_to_clients([p1, p2], [b], "add")
+    assert sorted(x.name for x in p1.clients) == ["A", "B"]
+    directory.link_projects_to_clients([p1, p2], [b], "add")  # no duplicates
+    assert len(p1.clients) == 2
+
+    directory.link_projects_to_clients([p1], [c], "replace")  # a move
+    assert [x.name for x in p1.clients] == ["C"]
+    assert sorted(x.name for x in p2.clients) == ["A", "B"]
+
+    directory.link_projects_to_clients([p2], [a, c], "remove")
+    assert [x.name for x in p2.clients] == ["B"]
+    directory.link_projects_to_clients([p2], [], "replace")
+    assert p2.clients == []
+
+    with pytest.raises(ValueError, match="at least one client"):
+        directory.link_projects_to_clients([p1], [], "add")
+    with pytest.raises(ValueError, match="Unknown action"):
+        directory.link_projects_to_clients([p1], [a], "swap")

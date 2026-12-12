@@ -143,3 +143,32 @@ def test_deleting_a_client_asks_first_and_keeps_its_projects():
         assert s.scalars(select(Client)).all() == []
         assert len(directory.list_projects(s)) == 1
     engine.dispose()
+
+
+def test_selected_projects_can_be_moved_to_another_client_in_one_go():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        a = directory.create_client(s, "Acme")
+        directory.create_client(s, "Beta")
+        directory.create_project(s, a, "Alpha", "R1")
+        directory.create_project(s, a, "Bravo", "R2")
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["projects_table"] = {
+        "selection": {"rows": [0, 1], "columns": [], "cells": []}
+    }
+    at.run()
+    assert not at.exception
+    next(r for r in at.radio if r.label == "What to do").set_value("replace")
+    next(m for m in at.multiselect if m.label == "Clients").select(2)  # Beta
+    at.run()
+    next(b for b in at.button if b.label == "Apply").click().run()
+    assert not at.exception and not at.error
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert [[c.name for c in p.clients] for p in directory.list_projects(s)] == [
+            ["Beta"],
+            ["Beta"],
+        ]
+    engine.dispose()
