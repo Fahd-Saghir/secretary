@@ -24,7 +24,13 @@ h1 {{
 }}
 h2, h3 {{ color: {BRAND}; font-weight: 650; }}
 
-/* sidebar */
+/* sidebar: navy even when the app was not started through `secretary`
+   (the theme options are then missing and Streamlit falls back to its own) */
+[data-testid="stSidebar"] {{ background: #14305f; }}
+[data-testid="stSidebar"], [data-testid="stSidebar"] * {{ color: #ffffff; }}
+[data-testid="stSidebarNav"] a {{ border-radius: .5rem; }}
+[data-testid="stSidebarNav"] a[aria-current="page"] {{ background: #ffffff26; }}
+[data-testid="stSidebarNav"] a:hover {{ background: #ffffff14; }}
 [data-testid="stSidebarNav"]::before {{
     content: "Secretary";
     display: block;
@@ -32,7 +38,6 @@ h2, h3 {{ color: {BRAND}; font-weight: 650; }}
     font-size: 1.45rem;
     font-weight: 750;
     letter-spacing: .02em;
-    color: #ffffff;
 }}
 
 /* cards: forms, expanders, metrics, tables */
