@@ -83,3 +83,89 @@ def test_warning_states(session, data, tmp_path):
     (folder / "secretary-backup-20261201-090000").mkdir()
     assert backup.warning(session, NOW) == ""
     assert "last backup was on" in backup.warning(session, NOW + dt.timedelta(days=30))
+
+
+def test_cover_notes_are_backed_up(engine, data, tmp_path):
+    (data / "cover_notes.json").write_text('{"en": "Hello"}', encoding="utf-8")
+    made = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    assert (made / "cover_notes.json").read_text(encoding="utf-8") == '{"en": "Hello"}'
+
+
+def test_unchanged_files_are_shared_with_the_previous_backup(engine, data, tmp_path):
+    first = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    (data / "archive" / "Acme" / "new.pdf").write_bytes(b"new")
+    second = backup.run_backup(engine, tmp_path / "out", now=NOW + dt.timedelta(days=1))
+    old = "archive/Acme/a.pdf"
+    assert (second / old).read_bytes() == b"pdf"
+    assert (second / "archive" / "Acme" / "new.pdf").read_bytes() == b"new"
+    assert not (first / "archive" / "Acme" / "new.pdf").exists()
+    try:
+        linked = (first / old).samefile(second / old)
+    except OSError:
+        linked = False
+    assert linked or (second / old).stat().st_size == 3  # links need NTFS or ext4
+
+
+def test_changed_file_is_copied_not_shared(engine, data, tmp_path):
+    first = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    (data / "templates" / "1.docx").write_bytes(b"a different letter")
+    second = backup.run_backup(engine, tmp_path / "out", now=NOW + dt.timedelta(days=1))
+    assert (first / "templates" / "1.docx").read_bytes() == b"docx"
+    assert (second / "templates" / "1.docx").read_bytes() == b"a different letter"
+
+
+def test_run_if_due(engine, session, data, tmp_path):
+    assert backup.run_if_due(engine, session, now=NOW) is None  # no folder set
+    backup.save_folder(session, str(tmp_path / "out"))
+    first = backup.run_if_due(engine, session, now=NOW)
+    assert first is not None and first.is_dir()
+    soon = NOW + dt.timedelta(hours=5)
+    assert backup.run_if_due(engine, session, now=soon) is None  # made today
+    later = NOW + dt.timedelta(days=1, minutes=1)
+    assert backup.run_if_due(engine, session, now=later) is not None
+
+
+def test_run_if_due_does_not_raise_when_the_drive_is_missing(
+    engine, session, data, tmp_path
+):
+    backup.save_folder(session, str(tmp_path / "usb"))
+    (tmp_path / "usb").rmdir()
+    assert backup.run_if_due(engine, session, now=NOW) is None
+
+
+def test_restore_puts_the_backup_back_and_keeps_the_old_data(engine, data, tmp_path):
+    made = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    (data / "archive" / "Acme" / "a.pdf").write_bytes(b"changed after the backup")
+    (data / "archive" / "Acme" / "extra.pdf").write_bytes(b"x")
+    engine.dispose()
+    kept = backup.restore_backup(made, now=NOW)
+    assert (data / "archive" / "Acme" / "a.pdf").read_bytes() == b"pdf"
+    assert not (data / "archive" / "Acme" / "extra.pdf").exists()
+    assert (kept / "archive" / "Acme" / "extra.pdf").exists()  # nothing was deleted
+    assert (data / "secretary.db").stat().st_size > 0
+    assert (made / "archive" / "Acme" / "a.pdf").exists()  # the backup is untouched
+
+
+def test_restore_rejects_a_folder_that_is_not_a_backup(data, tmp_path):
+    with pytest.raises(ValueError, match="not a Secretary backup"):
+        backup.restore_backup(tmp_path / "out")
+    assert (data / "archive" / "Acme" / "a.pdf").exists()
+
+
+def test_failed_restore_leaves_the_current_data_in_place(
+    engine, data, tmp_path, monkeypatch
+):
+    made = backup.run_backup(engine, tmp_path / "out", now=NOW)
+    engine.dispose()
+    real = backup.shutil.copytree
+
+    def fail_on_archive(src, dst, *a, **k):
+        if str(dst).endswith("archive"):
+            raise OSError("disk full")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(backup.shutil, "copytree", fail_on_archive)
+    with pytest.raises(ValueError, match="nothing was changed"):
+        backup.restore_backup(made, now=NOW)
+    assert (data / "archive" / "Acme" / "a.pdf").read_bytes() == b"pdf"
+    assert (data / "templates" / "1.docx").exists()

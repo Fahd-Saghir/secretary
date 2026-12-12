@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import CustomFieldDef, Document
-from secretary.services import archive, sending
+from secretary.services import archive, backup, sending
 
 
 @st.cache_resource
@@ -25,6 +26,27 @@ def get_engine():
 def db() -> Iterator[Session]:
     with session_scope(get_engine()) as session:
         yield session
+
+
+AUTO_BACKUP_CHECK_SECONDS = 600
+
+
+def auto_backup() -> None:
+    """Back up in the background of normal use: at most one check every ten
+    minutes per browser session, and a backup only when the last is over a day
+    old. Failures are not raised; Send shows the backup warning instead."""
+    now = time.monotonic()
+    last = st.session_state.get("_auto_backup_checked")
+    if last is not None and now - last < AUTO_BACKUP_CHECK_SECONDS:
+        return
+    st.session_state["_auto_backup_checked"] = now
+    try:
+        with db() as session:
+            if backup.is_due(session):
+                with st.spinner("Making the daily backup..."):
+                    backup.run_if_due(get_engine(), session)
+    except Exception:  # noqa: BLE001, S110 - a backup problem must never block the work
+        pass
 
 
 def flash(kind: str, message: str) -> None:

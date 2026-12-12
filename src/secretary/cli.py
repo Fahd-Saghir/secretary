@@ -21,7 +21,25 @@ THEME = {
 }
 
 
+def restore(folder: str) -> int:
+    from secretary.services import backup
+
+    try:
+        kept = backup.restore_backup(folder)
+    except ValueError as e:
+        print(f"Restore failed: {e}")
+        return 1
+    print(f"Restored from {folder}.")
+    print(f"The data that was here before is kept in {kept}")
+    return 0
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["restore"]:
+        if len(sys.argv) != 3:
+            print('Usage: secretary restore "<backup folder>"')
+            sys.exit(2)
+        sys.exit(restore(sys.argv[2]))
     app = Path(__file__).parent / "ui" / "app.py"
     sys.argv = [
         "streamlit",

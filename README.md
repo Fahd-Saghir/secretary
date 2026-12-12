@@ -41,20 +41,20 @@ Reference numbers are the same for every message: `SRM/<project code>/<number>`,
 **Timeline** shows everything sent to one client, or to one project, newest first, with filters for message type, status and dates. Open a row to see the full email, recipients and the saved files.
 
 ## Backup
-Under **Settings > Backup**, choose a folder on another drive or a USB stick and press **Back up now**. Each backup is a new dated folder holding the database, the archive of sent documents and the templates; old backups are never deleted. The Send page reminds you when no backup exists or the last one is older than 14 days.
+Under **Settings > Backup**, choose a folder on another drive or a USB stick. From then on the program makes a backup by itself, at most once a day, whenever you use it; **Back up now** makes one on demand. Each backup is a new dated folder holding the database, the archive of sent documents, the templates and the email notes. Old backups are never deleted. Files that did not change since the previous backup are shared with it (on NTFS drives), so daily backups of a big archive take very little extra space. The Send page warns when no backup exists or the last one is older than 14 days. The email password is not part of the backups: it stays in the Windows credential store.
 
-To restore: close the app, then copy secretary.db, rchive and 	emplates from the backup folder into the data folder (replacing what is there).
+To restore: close the app, then in a terminal in the project folder run
+```powershell
+uv run secretary restore "D:\Secretary backups\secretary-backup-20261204-100000"
+```
+Everything currently in the data folder is moved (not deleted) into a `before-restore-<time>` folder inside it, so a wrong choice can be undone by hand.
 
 ## First-time setup
-1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save.
-2. Store the email password in the Windows credential store (it is never written to a file). In a terminal in the project folder:
-   ```powershell
-   uv run keyring set secretary-smtp <login>
-   ```
-   `<login>` is the login username shown on the Settings page (the sender address if no username is set). You are asked for the password; typing is hidden.
+1. Start the app and open **Settings**. Enter the SMTP host, port, security, sender and BCC address, then save. (Gmail: `smtp.gmail.com`, port 465, `ssl`; Outlook / Microsoft 365: `smtp.office365.com`, port 587, `starttls`.)
+2. Under **Email password**, type the account password and press **Save password**. It goes into the Windows credential store and is never written to a file. For Gmail use an app password, not the normal one.
 3. Use **Send test email** on the Settings page to confirm it works.
 
-Passwords can be viewed or removed later in Windows: Control Panel > Credential Manager > Windows Credentials.
+The password can be viewed or removed later in Windows: Control Panel > Credential Manager > Windows Credentials.
 
 ## Where data lives
 By default in a `data/` folder next to the project (the database `secretary.db`). Set the `SECRETARY_DATA_DIR` environment variable to use another folder.

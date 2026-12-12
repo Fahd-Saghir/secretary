@@ -1,3 +1,5 @@
+import os
+
 import streamlit as st
 
 from secretary.services import backup, cover, custom_fields, smtp
@@ -62,20 +64,35 @@ if saved:
         st.error(str(e))
 
 # ---- password status and test ------------------------------------------------
-st.subheader("Password")
+st.subheader("Email password")
 login = current.login
-if not login:
-    st.info("Save the settings first, then add the password to the credential store.")
-elif smtp.password_is_set(login):
-    st.success(f"A password is stored for {login}.")
+if os.environ.get("SECRETARY_SMTP_PASSWORD"):
+    st.info("The email password is supplied by the server's configuration.")
+elif not login:
+    st.info("Save the email settings above first, then enter the password here.")
 else:
-    st.warning(smtp.credential_hint(login))
-with st.expander("How to store the password"):
-    st.markdown(
-        "The password is kept in the Windows credential store, never in a file. "
-        "Open a terminal in the project folder and run:\n\n"
-        f"```\nuv run keyring set {smtp.KEYRING_SERVICE} <login>\n```\n\n"
-        "It asks for the password (typing is hidden). Use the same login shown above."
+    if smtp.password_is_set(login):
+        st.success(f"A password is stored for {login}.")
+    else:
+        st.warning(f"No password is stored yet for {login}.")
+    with st.form("password_form", clear_on_submit=True):
+        new_password = st.text_input(
+            "Email password",
+            type="password",
+            help="For Gmail, use an app password (Google account > Security > "
+            "App passwords), not your normal password.",
+        )
+        if st.form_submit_button("Save password"):
+            try:
+                smtp.set_password(login, new_password)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                flash("success", "Password saved in the Windows credential store.")
+                st.rerun()
+    st.caption(
+        "The password is kept in the Windows credential store, never in a file "
+        "or in the backups."
     )
 
 st.subheader("Test")

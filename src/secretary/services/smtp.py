@@ -23,8 +23,8 @@ class MissingPasswordError(RuntimeError):
 
 def credential_hint(login: str) -> str:
     return (
-        f"No SMTP password stored for '{login}'. Add it once with:  "
-        f"uv run keyring set {KEYRING_SERVICE} {login}"
+        f"No email password is stored for '{login}'. "
+        "Enter it under Settings > Email password."
     )
 
 
@@ -56,6 +56,20 @@ def get_password(login: str) -> str | None:
         raise MissingPasswordError(
             f"The Windows credential store could not be read: {e}"
         ) from e
+
+
+def set_password(login: str, password: str) -> None:
+    """Keep the password in the Windows credential store (never in a file)."""
+    if not login:
+        raise ValueError("Save the email settings first.")
+    if not password:
+        raise ValueError("Type the password first.")
+    try:
+        keyring.set_password(KEYRING_SERVICE, login, password)
+    except KeyringError as e:
+        raise ValueError(
+            f"The password could not be saved in the Windows credential store: {e}"
+        ) from None
 
 
 def password_is_set(login: str) -> bool:

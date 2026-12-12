@@ -321,5 +321,6 @@ with db() as session:
                 "Send log.",
             )
         st.session_state["confirm_duplicate"] = False
+        st.session_state.pop("_auto_backup_checked", None)  # back up soon if due
         st.session_state["nonce"] += 1
         st.rerun()

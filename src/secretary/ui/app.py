@@ -1,9 +1,11 @@
 import streamlit as st
 
 from secretary.ui import style
+from secretary.ui.common import auto_backup
 
 st.set_page_config(page_title="Secretary", page_icon="✉️", layout="wide")
 style.apply()
+auto_backup()
 
 pages = {
     "Write": [
