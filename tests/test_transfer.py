@@ -246,3 +246,72 @@ def test_bad_files_are_reported_not_raised(session):
     )
     missing = transfer.import_workbook(session, _book(Clients=[["Company"], ["X"]]))
     assert "missing column" in missing.errors[0]
+
+
+def test_blank_or_missing_cells_never_erase_stored_values(session):
+    client = directory.create_client(
+        session, "Acme", "ACME", notes="n", address="Sharjah"
+    )
+    project = directory.create_project(session, client, "Mall", "B1", "big", {})
+    project.status = "closed"
+    contact = directory.create_contact(session, client, "Sam", "sam@x.com", "Eng", "ar")
+    session.flush()
+    data = _book(
+        Clients=[["Name", "Abbreviation"], ["Acme", "ACME"]],
+        Projects=[["Name", "Clients"], ["Mall", "Acme"]],
+        Contacts=[["Name", "Email", "Role", "Language"], ["Sam", "sam@x.com", "", ""]],
+    )
+    report = transfer.import_workbook(session, data)
+    assert report.ok, report.errors
+    assert (client.notes, client.address) == ("n", "Sharjah")
+    assert (project.code, project.notes, project.status) == ("B1", "big", "closed")
+    assert (contact.role, contact.language) == ("Eng", "ar")
+
+
+def test_blank_invoice_cell_keeps_invoice_tracking(session):
+    mts.create_message_type(session, "Pay", "en", "", True)
+    data = _book(
+        **{
+            "Message types": [
+                ["Name", "Language", "Subject", "Text", "Invoice"],
+                ["Pay", "ar", "s", "t", ""],
+            ]
+        }
+    )
+    assert transfer.import_workbook(session, data).ok
+    (mt,) = mts.list_message_types(session)
+    assert mt.tracked_as_invoice is True
+    bad = _book(
+        **{
+            "Message types": [
+                ["Name", "Language", "Subject", "Text", "Invoice"],
+                ["Pay", "en", "s", "t", "maybe"],
+            ]
+        }
+    )
+    assert "yes, no or empty" in " ".join(transfer.import_workbook(session, bad).errors)
+
+
+def test_export_survives_control_characters(session):
+    directory.create_client(session, "Acme", notes="pasted\x0bfrom\x0cWord")
+    out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
+    assert out["Clients"]["D2"].value == "pastedfromWord"
+
+
+def test_project_field_named_like_a_standard_column_does_not_clash(session):
+    custom_fields.create_definition(session, "project", "Status", "text")
+    project = directory.create_project(session, None, "Mall", "B1", "", {"status": "x"})
+    session.flush()
+    out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
+    headers = [c.value for c in out["Projects"][1]]
+    assert headers.count("Status") == 1 and "Status (field)" in headers
+    assert transfer.import_workbook(session, transfer.export_workbook(session)).ok
+    assert project.status == "active"
+    assert project.custom_values["status"] == "x"
+
+
+def test_semicolon_is_refused_in_client_and_project_names(session):
+    with pytest.raises(ValueError, match="cannot contain ';'"):
+        directory.create_client(session, "A; B")
+    with pytest.raises(ValueError, match="cannot contain ';'"):
+        directory.create_project(session, None, "A; B")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import re
 from dataclasses import dataclass, field
 
 from openpyxl import Workbook, load_workbook
@@ -55,8 +56,18 @@ class ImportReport:
 # ---- export -----------------------------------------------------------------
 
 
+_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _clean(value):
+    """Excel files cannot hold control characters (they sneak in when text is
+    pasted from Word or a PDF); dropping them beats failing the whole export."""
+    return _ILLEGAL.sub("", value) if isinstance(value, str) else value
+
+
 def _write(sheet, header: list[str], rows: list[list]) -> None:
     sheet.append(header)
+    rows = [[_clean(v) for v in row] for row in rows]
     for row in rows:
         sheet.append(row)
     for index, title in enumerate(header, start=1):
@@ -64,6 +75,13 @@ def _write(sheet, header: list[str], rows: list[list]) -> None:
         width = max([len(str(title))] + [len(str(r[index - 1])) for r in rows])
         sheet.column_dimensions[letter].width = min(max(width + 2, 12), 50)
     sheet.freeze_panes = "A2"
+
+
+def _field_header(definition) -> str:
+    """A project field's column title; never equal to a standard column."""
+    taken = {c.casefold() for c in PROJECT_COLUMNS}
+    label = definition.label
+    return f"{label} (field)" if label.casefold() in taken else label
 
 
 def export_workbook(session: Session) -> bytes:
@@ -97,7 +115,7 @@ def export_workbook(session: Session) -> bytes:
     _write(book.create_sheet("Contacts"), CONTACT_COLUMNS, contact_rows)
     _write(
         book.create_sheet("Projects"),
-        PROJECT_COLUMNS + [d.label for d in definitions],
+        PROJECT_COLUMNS + [_field_header(d) for d in definitions],
         project_rows,
     )
     type_rows = [
@@ -191,15 +209,23 @@ def _import_clients(session, book, report: ImportReport) -> None:
     for number, row in _rows(book, "Clients", ["Name"], report.errors):
         try:
             client = _client_by_name(session, row["Name"])
-            args = (row.get("Abbreviation", ""), row.get("Notes", ""))
-            address = row.get("Address", "")
+            abbreviation = row.get("Abbreviation", "")
+            notes, address = row.get("Notes", ""), row.get("Address", "")
             if client:
+                # an empty or missing cell never erases what is stored
                 directory.update_client(
-                    session, client, row["Name"], *args, address=address
+                    session,
+                    client,
+                    row["Name"],
+                    abbreviation or client.abbreviation,
+                    notes or client.notes,
+                    address=address or client.address,
                 )
                 report.updated["Clients"] += 1
             else:
-                directory.create_client(session, row["Name"], *args, address=address)
+                directory.create_client(
+                    session, row["Name"], abbreviation, notes, address=address
+                )
                 report.created["Clients"] += 1
         except ValueError as e:
             report.errors.append(f"Clients row {number}: {e}")
@@ -208,21 +234,31 @@ def _import_clients(session, book, report: ImportReport) -> None:
 def _import_projects(session, book, definitions, report: ImportReport) -> None:
     for number, row in _rows(book, "Projects", ["Name"], report.errors):
         try:
-            status = row.get("Status", "").lower() or "active"
-            if status not in directory.PROJECT_STATUSES:
+            status = row.get("Status", "").lower()
+            if status and status not in directory.PROJECT_STATUSES:
                 raise ValueError(
                     f"Status must be one of {', '.join(directory.PROJECT_STATUSES)}."
                 )
             clients = _linked(
                 row, "Clients", lambda n: _client_by_name(session, n), "client"
             )
-            raw = {d.key: row[d.label] for d in definitions if d.label in row}
+            raw = {
+                d.key: row[_field_header(d)]
+                for d in definitions
+                if _field_header(d) in row
+            }
             code, notes = row.get("Code", ""), row.get("Notes", "")
             existing = _project_by_name(session, row["Name"])
             if existing:
                 values = {**existing.custom_values, **raw}
                 directory.update_project(
-                    session, existing, row["Name"], code, notes, status, values
+                    session,
+                    existing,
+                    row["Name"],
+                    code or existing.code,
+                    notes or existing.notes,
+                    status or existing.status,
+                    values,
                 )
                 project = existing
                 report.updated["Projects"] += 1
@@ -230,7 +266,7 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                 project = directory.create_project(
                     session, None, row["Name"], code, notes, raw
                 )
-                project.status = status
+                project.status = status or "active"
                 report.created["Projects"] += 1
             _add_links(project, clients=clients)
         except ValueError as e:
@@ -253,7 +289,12 @@ def _import_contacts(session, book, report: ImportReport) -> None:
             existing = _contact_by_email(session, row["Email"])
             if existing:
                 directory.update_contact(
-                    session, existing, row["Name"], row["Email"], role, language
+                    session,
+                    existing,
+                    row["Name"],
+                    row["Email"],
+                    role or existing.role,
+                    language or existing.language,
                 )
                 contact = existing
                 report.updated["Contacts"] += 1
@@ -265,6 +306,18 @@ def _import_contacts(session, book, report: ImportReport) -> None:
             _add_links(contact, clients=clients, projects=projects)
         except ValueError as e:
             report.errors.append(f"Contacts row {number}: {e}")
+
+
+def _invoice_flag(text: str) -> bool | None:
+    """yes/no from the Invoice column; an empty cell means "leave as it is"."""
+    text = text.strip().lower()
+    if not text:
+        return None
+    if text in ("yes", "y", "true", "1"):
+        return True
+    if text in ("no", "n", "false", "0"):
+        return False
+    raise ValueError("Invoice must be yes, no or empty.")
 
 
 def _import_message_types(session, book, report: ImportReport) -> None:
@@ -279,18 +332,16 @@ def _import_message_types(session, book, report: ImportReport) -> None:
                 session, MessageType.name, row["Name"]
             )
             mt = session.get(MessageType, existing_id) if existing_id else None
+            invoice = _invoice_flag(row.get("Invoice", ""))  # None = not stated
             if mt is None:
-                invoice = row.get("Invoice", "").lower() in ("yes", "y", "true", "1")
+                invoice = bool(invoice)
                 mt = mts.create_message_type(
                     session, row["Name"], language, "", invoice
                 )
                 report.created["Message types"] += 1
             else:
-                invoice = (
-                    row["Invoice"].lower() in ("yes", "y", "true", "1")
-                    if "Invoice" in row
-                    else mt.tracked_as_invoice
-                )
+                if invoice is None:
+                    invoice = mt.tracked_as_invoice
                 report.updated["Message types"] += 1
             cc = row.get("Default CC", "") or mt.default_cc
             mts.update_message_type(session, mt, mt.name, cc, invoice)
