@@ -16,3 +16,7 @@ primaryColor = "#ffffff"
 
 [browser]
 gatherUsageStats = false
+
+[client]
+# Hides Streamlit's developer menu (Deploy, theme switcher, ...) from users.
+toolbarMode = "minimal"

@@ -23,7 +23,15 @@ THEME = {
 
 def main() -> None:
     app = Path(__file__).parent / "ui" / "app.py"
-    sys.argv = ["streamlit", "run", str(app), "--browser.gatherUsageStats", "false"]
+    sys.argv = [
+        "streamlit",
+        "run",
+        str(app),
+        "--browser.gatherUsageStats",
+        "false",
+        "--client.toolbarMode",
+        "minimal",  # no Deploy button or developer menu for the user
+    ]
     for name, value in THEME.items():
         sys.argv += [f"--theme.{name}", value]
     if os.environ.get("SECRETARY_SERVER"):  # running on a server (Docker)
