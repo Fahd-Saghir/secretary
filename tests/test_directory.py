@@ -208,3 +208,13 @@ def test_projects_can_be_moved_or_linked_to_other_clients_in_bulk(session):
         directory.link_projects_to_clients([p1], [], "add")
     with pytest.raises(ValueError, match="Unknown action"):
         directory.link_projects_to_clients([p1], [a], "swap")
+
+
+def test_project_code_is_checked_when_typed(session):
+    with pytest.raises(ValueError, match="project code may use only"):
+        directory.create_project(session, None, "Mall", "R 18/x")
+    project = directory.create_project(session, None, "Mall", "R18")
+    with pytest.raises(ValueError, match="project code may use only"):
+        directory.update_project(session, project, "Mall", "a b", "", "active", {})
+    directory.update_project(session, project, "Mall", "R-19.1", "", "active", {})
+    assert project.code == "R-19.1"
