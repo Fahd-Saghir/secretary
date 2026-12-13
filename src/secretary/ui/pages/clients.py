@@ -3,8 +3,8 @@ import streamlit as st
 from secretary.db.models import Client, Contact, Project
 from secretary.services import custom_fields, directory, transfer
 from secretary.ui.common import (
-    confirm_delete,
     db,
+    delete_selected,
     flash,
     render_custom_field,
     show_flash,
@@ -12,6 +12,10 @@ from secretary.ui.common import (
 
 LANGUAGES = ["", "en", "ar"]
 LANGUAGE_NAMES = {"": "(none)", "en": "English", "ar": "Arabic"}
+_HINT = (
+    "Click a row, or use the search box, to change its details. Tick several rows "
+    "to delete them all at once."
+)
 
 st.title("Clients, projects and contacts")
 st.caption(
@@ -208,12 +212,18 @@ def _clients_tab(session, show_archived: bool) -> None:
         hide_index=True,
         use_container_width=True,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="multi-row",
         key=f"clients_table_{_gen()}_{show_archived}",
     )
     picked = _chosen(event, clients, "client", show_archived)
     if not picked:
-        st.caption("Click a row, or use the search box, to change its details.")
+        st.caption(_HINT)
+        return
+    if len(picked) > 1:
+        st.caption("Select a single row to edit its details.")
+        delete_selected(
+            session, picked, "client", directory.delete_client, key="del_clients"
+        )
         return
     client: Client = picked[0]
     st.subheader(f"Edit {client.name}")
@@ -253,14 +263,9 @@ def _clients_tab(session, show_archived: bool) -> None:
             st.rerun()
     except ValueError as e:
         _fail(session, e)
-    if confirm_delete(f"del_client_{client.id}", f"client {client.name}"):
-        try:
-            directory.delete_client(session, client)
-            session.commit()
-            flash("success", "Client deleted.")
-            st.rerun()
-        except ValueError as e:
-            _fail(session, e)
+    delete_selected(
+        session, [client], "client", directory.delete_client, key="del_clients"
+    )
 
 
 def _move_projects_panel(session, projects: list[Project]) -> None:
@@ -331,14 +336,14 @@ def _projects_tab(session, show_archived: bool) -> None:
     )
     chosen = _chosen(event, projects, "project", show_archived)
     if not chosen:
-        st.caption(
-            "Click a row, or use the search box, to change its details. Select several "
-            "rows to move or link them to clients in one go."
-        )
+        st.caption(_HINT + " Select several projects to move or link them to clients.")
         return
     _move_projects_panel(session, chosen)
     if len(chosen) > 1:
         st.caption("Select a single row to edit its details.")
+        delete_selected(
+            session, chosen, "project", directory.delete_project, key="del_projects"
+        )
         return
     project: Project = chosen[0]
     st.subheader(f"Edit {project.name}")
@@ -391,14 +396,9 @@ def _projects_tab(session, show_archived: bool) -> None:
             st.rerun()
     except ValueError as e:
         _fail(session, e)
-    if confirm_delete(f"del_project_{project.id}", f"project {project.name}"):
-        try:
-            directory.delete_project(session, project)
-            session.commit()
-            flash("success", "Project deleted.")
-            st.rerun()
-        except ValueError as e:
-            _fail(session, e)
+    delete_selected(
+        session, [project], "project", directory.delete_project, key="del_projects"
+    )
 
 
 def _contacts_tab(session, show_archived: bool) -> None:
@@ -426,12 +426,18 @@ def _contacts_tab(session, show_archived: bool) -> None:
         hide_index=True,
         use_container_width=True,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="multi-row",
         key=f"contacts_table_{_gen()}_{show_archived}",
     )
     picked = _chosen(event, contacts, "contact", show_archived)
     if not picked:
-        st.caption("Click a row, or use the search box, to change its details.")
+        st.caption(_HINT)
+        return
+    if len(picked) > 1:
+        st.caption("Select a single row to edit its details.")
+        delete_selected(
+            session, picked, "contact", directory.delete_contact, key="del_contacts"
+        )
         return
     contact: Contact = picked[0]
     st.subheader(f"Edit {contact.name}")
@@ -476,11 +482,9 @@ def _contacts_tab(session, show_archived: bool) -> None:
             st.rerun()
     except ValueError as e:
         _fail(session, e)
-    if confirm_delete(f"del_contact_{contact.id}", f"{contact.name}"):
-        directory.delete_contact(session, contact)
-        session.commit()
-        flash("success", "Contact deleted.")
-        st.rerun()
+    delete_selected(
+        session, [contact], "contact", directory.delete_contact, key="del_contacts"
+    )
 
 
 def _import_export_tab(session) -> None:
@@ -517,14 +521,23 @@ def _import_export_tab(session) -> None:
 
 with db() as session:
     show_archived = st.toggle("Show archived")
+    # a key makes the page remember the open tab through reruns (without it,
+    # every saved change or delete would jump back to the first tab), and only
+    # the open tab is built
     tab_clients, tab_projects, tab_contacts, tab_excel = st.tabs(
-        ["Clients", "Projects", "Contacts", "Import / export (Excel)"]
+        ["Clients", "Projects", "Contacts", "Import / export (Excel)"],
+        key="clients_page_tab",
+        on_change="rerun",
     )
     with tab_clients:
-        _clients_tab(session, show_archived)
+        if tab_clients.open:
+            _clients_tab(session, show_archived)
     with tab_projects:
-        _projects_tab(session, show_archived)
+        if tab_projects.open:
+            _projects_tab(session, show_archived)
     with tab_contacts:
-        _contacts_tab(session, show_archived)
+        if tab_contacts.open:
+            _contacts_tab(session, show_archived)
     with tab_excel:
-        _import_export_tab(session)
+        if tab_excel.open:
+            _import_export_tab(session)
