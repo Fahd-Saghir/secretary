@@ -11,6 +11,7 @@ from secretary.services import (
     backup,
     custom_fields,
     directory,
+    rich_text,
     sending,
     smtp,
 )
@@ -23,6 +24,7 @@ from secretary.ui.common import (
     show_flash,
     word_bytes,
 )
+from secretary.ui.editor import letter_editor
 
 st.title("Create a letter")
 show_flash()
@@ -294,13 +296,22 @@ with db() as session:
     except ValueError as e:
         st.info(str(e))  # usually: the invoice amount is still empty
         st.stop()
-    text = st.text_area(
-        "Text (fixed for this subject; edit it here for this letter only)",
-        value=default_body,
-        height=200,
-        key=f"body{nonce}_{mt.id}_{language}_{hash(default_body)}",
+    st.caption(
+        "Edit the text here for this letter only: new lines, bold, font size, "
+        "lists, copy and paste. The subject's fixed text is not changed."
     )
-    draft.body = None if text == default_body else text
+    default_html = rich_text.from_text(default_body)
+    editor_key = f"body{nonce}_{mt.id}_{language}_{hash(default_body)}"
+    edited = letter_editor(
+        default_html,
+        key=editor_key,
+        token=editor_key,
+        rtl=language in mts.RTL_LANGUAGES,
+    )
+    if edited is not None:  # None: nothing changed yet
+        cleaned = rich_text.clean_html(edited)
+        if cleaned != rich_text.clean_html(default_html):
+            draft.body_html = cleaned
     try:
         rendered = sending.render(session, draft, suggested_ref)
     except ValueError as e:
@@ -327,8 +338,9 @@ with db() as session:
     preview = st.session_state.get("preview")
     if preview and preview[0] == fingerprint:
         if preview[1]:
+            st.pdf(preview[1], height=640, key="preview_pdf")
             st.download_button(
-                "Open the preview PDF", preview[1], "preview.pdf", "application/pdf"
+                "Download the preview PDF", preview[1], "preview.pdf", "application/pdf"
             )
         else:
             st.error(f"The PDF could not be created: {preview[2]}")
@@ -342,6 +354,10 @@ with db() as session:
                 "saved back here: print or send that file yourself.",
                 key="download_preview_word",
             )
+    elif preview:
+        st.caption(
+            "The letter changed since the last preview. Press Preview PDF again."
+        )
 
     allow_again = False
     if st.session_state.get("confirm_duplicate"):

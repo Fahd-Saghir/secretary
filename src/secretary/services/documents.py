@@ -16,6 +16,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup, escape
 
 from secretary.db.models import Client, Contact, CustomFieldDef, Project
+from secretary.services import rich_text, word_copy
 
 
 class RenderError(ValueError):
@@ -156,6 +157,9 @@ def render_docx(template_path: Path | str, context: dict, out_path: Path | str) 
         k: Listing(v) if isinstance(v, str) and "\n" in v else v
         for k, v in context.items()
     }
+    rich = context.get("body_html") or ""
+    if rich:  # formatted text goes in after the fill, in place of this marker
+        values["body"] = word_copy.BODY_MARKER
     try:
         doc = DocxTemplate(str(template_path))
         doc.render(values, _env, autoescape=True)  # keeps & < > in values
@@ -172,6 +176,11 @@ def render_docx(template_path: Path | str, context: dict, out_path: Path | str) 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc.save(str(out_path))
+    if rich:
+        try:
+            word_copy.fill_rich_body(out_path, rich, context.get("body", ""))
+        except Exception as e:  # noqa: BLE001 - a broken file must not pass silently
+            raise RenderError(f"The letter text could not be put in: {e}") from None
     return out_path
 
 
@@ -314,6 +323,8 @@ def render_html(template_path: Path | str, context: dict, out_path: Path | str) 
         else v
         for k, v in context.items()
     }
+    if context.get("body_html"):  # edited on the page: already cleaned HTML
+        values["body"] = rich_text.for_letter(context["body_html"])
     try:
         source = Path(template_path).read_text(encoding="utf-8")
         html = _html_env.from_string(source).render(values)

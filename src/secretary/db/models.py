@@ -210,6 +210,8 @@ class Document(Base):
     params: Mapped[dict] = mapped_column(JSON, default=dict)
     subject: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
+    # the letter text as edited on the page (bold, sizes, lists); None = plain `body`
+    body_html: Mapped[str | None] = mapped_column(Text, default=None)
     to_addresses: Mapped[list] = mapped_column(JSON, default=list)
     cc_addresses: Mapped[list] = mapped_column(JSON, default=list)
     bcc_address: Mapped[str] = mapped_column(String(320), default="")

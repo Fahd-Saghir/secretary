@@ -39,6 +39,7 @@ from secretary.services import (
     documents,
     invoices,
     refs,
+    rich_text,
     smtp,
 )
 from secretary.services import message_types as mts
@@ -58,6 +59,9 @@ class Draft:
     cc: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)  # invoice amount and due date, if any
     body: str | None = None  # text the user typed; None = use the message type text
+    # the letter text edited with the page's editor (bold, sizes, lists...); it
+    # replaces `body`. None = not edited.
+    body_html: str | None = None
     official: bool = True  # False = the letter is made without the stamp
     client: Client | None = None  # optional: only fills the letter's client fields
     # True = email the PDF; False = only make the PDF, archive it and log it
@@ -71,6 +75,7 @@ class Rendered:
     context: dict
     subject: str
     body: str
+    body_html: str = ""  # clean HTML of an edited body; empty = plain text only
 
 
 def _template_for(draft: Draft) -> MessageTemplate:
@@ -128,14 +133,19 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
         raise ValueError("The email subject is empty.")
     context["subject"] = subject
 
-    if draft.body is None:
+    body_html = ""
+    if draft.body_html is not None:
+        body_html = rich_text.clean_html(draft.body_html)
+        body = rich_text.to_text(body_html)
+    elif draft.body is None:
         body = documents.render_text(template.body_template, context).strip()
     else:
         body = draft.body.strip()
     if not body:
-        raise ValueError("The email text is empty.")
+        raise ValueError("The letter text is empty.")
     context["body"] = body
-    return Rendered(template, params, context, subject, body)
+    context["body_html"] = body_html  # the letter uses it when it is not empty
+    return Rendered(template, params, context, subject, body, body_html)
 
 
 def suggested_ref(session: Session, draft: Draft) -> str:
@@ -167,6 +177,7 @@ def fingerprint(draft: Draft) -> str:
         draft.date.isoformat(),
         {k: str(v) for k, v in draft.params.items()},
         draft.body,
+        draft.body_html,
         draft.official,
     ]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
@@ -265,6 +276,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         params=rendered.params,
         subject=rendered.subject,
         body=rendered.body,
+        body_html=rendered.body_html or None,
         to_addresses=[c.email for c in draft.contacts],
         cc_addresses=list(draft.cc) if draft.send_email else [],
         bcc_address=settings.bcc_address if settings else "",
