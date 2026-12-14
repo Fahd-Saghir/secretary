@@ -5,8 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import streamlit as st
 from sqlalchemy.orm import Session
@@ -73,21 +74,65 @@ def show_flash() -> None:
         st.toast(message, icon=":material/error:", duration="long")
 
 
-def confirm_delete(key: str, what: str) -> bool:
-    """A Delete button that asks "are you sure?" first. True once confirmed."""
-    if st.button(f"Delete {what}", icon=":material/delete:", key=f"{key}_ask"):
-        st.session_state[key] = True
-    if not st.session_state.get(key):
-        return False
-    st.warning(f"Delete {what} permanently? This cannot be undone.")
+def delete_selected(
+    session: Session,
+    records: list,
+    kind: str,
+    delete: Callable[[Session, Any], None],
+    *,
+    key: str,
+    name_of: Callable[[Any], str] = lambda r: r.name,
+) -> None:
+    """Delete one or many records, after one "are you sure?" that lists them.
+
+    Use it under any table whose rows can be selected: pass the selected records,
+    what they are called ("project") and the function that deletes one record.
+    `delete` must raise ValueError, before it changes anything, for a record that
+    may not be deleted: that record is kept and reported, the others still go.
+    The page is rerun after the deletion, with a message saying what happened.
+    """
+    if not records:
+        return
+    ids = tuple(r.id for r in records)
+    count = len(records)
+    label = (
+        f"Delete {kind} {name_of(records[0])}"
+        if count == 1
+        else f"Delete {count} selected {kind}s"
+    )
+    if st.button(label, icon=":material/delete:", key=f"{key}_ask"):
+        st.session_state[key] = ids
+    if st.session_state.get(key) != ids:  # nothing asked, or the selection changed
+        return
+    shown = [name_of(r) for r in records[:15]]
+    if count > len(shown):
+        shown.append(f"... and {count - len(shown)} more")
+    st.warning(
+        "Delete permanently? This cannot be undone.\n\n"
+        + "\n".join(f"- {n}" for n in shown)
+    )
     yes, no = st.columns(2)
-    if yes.button("Yes, delete", type="primary", key=f"{key}_yes"):
-        st.session_state.pop(key)
-        return True
     if no.button("Cancel", key=f"{key}_no"):
         st.session_state.pop(key)
         st.rerun()
-    return False
+    if not yes.button("Yes, delete", type="primary", key=f"{key}_yes"):
+        return
+    st.session_state.pop(key)
+    deleted, refused = 0, []
+    for record in records:
+        try:
+            delete(session, record)
+            deleted += 1
+        except ValueError as e:
+            refused.append(str(e))
+    session.commit()
+    noun = kind if deleted == 1 else f"{kind}s"
+    done = f"Deleted {deleted} {noun}." if deleted else ""
+    if refused:
+        flash("error", " ".join([done, *refused]).strip())
+    else:
+        flash("success", done)
+    st.rerun()
 
 
 def render_custom_field(definition: CustomFieldDef, current: str = "", key: str = ""):

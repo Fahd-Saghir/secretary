@@ -1,5 +1,6 @@
 """Each page renders without errors against a fresh data folder."""
 
+import datetime as dt
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 import secretary.ui
 from secretary.db import init_db, make_engine, session_scope
-from secretary.db.models import Client
+from secretary.db.models import Client, Document
 from secretary.services import directory
 from secretary.services import message_types as mts
 
@@ -117,15 +118,20 @@ def _select_row(at, key):
 
 def test_clients_page_lists_the_three_kinds_with_their_links():
     _seed_directory()
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30).run()
-    assert not at.exception
-    clients, projects, contacts = (d.value for d in at.dataframe)
-    assert clients.iloc[0]["Projects"] == "Tower"
+    tables = {}
+    for tab in ("Clients", "Projects", "Contacts"):  # only the open tab is built
+        at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+        at.session_state["clients_page_tab"] = tab
+        at.run()
+        assert not at.exception
+        tables[tab] = at.dataframe[0].value
+    assert tables["Clients"].iloc[0]["Projects"] == "Tower"
+    projects = tables["Projects"]
     assert (
         projects.iloc[0]["Code"] == "R18" and projects.iloc[0]["Clients"] == "Acme Co"
     )
-    assert contacts.iloc[0]["Email"] == "sam@x.com"
-    assert contacts.iloc[0]["Clients"] == "Acme Co"
+    assert tables["Contacts"].iloc[0]["Email"] == "sam@x.com"
+    assert tables["Contacts"].iloc[0]["Clients"] == "Acme Co"
 
 
 def test_deleting_a_client_asks_first_and_keeps_its_projects():
@@ -155,6 +161,7 @@ def test_selected_projects_can_be_moved_to_another_client_in_one_go():
         directory.create_project(s, a, "Bravo", "R2")
     engine.dispose()
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_page_tab"] = "Projects"
     at.session_state["projects_table_0_False"] = {
         "selection": {"rows": [0, 1], "columns": [], "cells": []}
     }
@@ -176,6 +183,8 @@ def test_selected_projects_can_be_moved_to_another_client_in_one_go():
 
 def _edit_page(pick_key, record_id):
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    kind = pick_key.split("_")[2]  # edit_pick_<kind>_<gen>_<archived>
+    at.session_state["clients_page_tab"] = kind.capitalize() + "s"
     at.session_state[pick_key] = record_id
     return at.run()
 
@@ -248,3 +257,125 @@ def test_contact_pickers_show_the_email_to_tell_namesakes_apart():
         "Mohammed Ali <m1@x.com>",
         "Mohammed Ali <m2@y.com>",
     ]
+
+
+def _seed_projects(names=("Alpha", "Bravo", "Charlie")):
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        client = directory.create_client(s, "Acme")
+        for i, name in enumerate(names):
+            directory.create_project(s, client, name, f"R{i}")
+    engine.dispose()
+
+
+def _select_rows(at, key, rows):
+    at.session_state[key] = {"selection": {"rows": rows, "columns": [], "cells": []}}
+
+
+def _delete_all_selected(at):
+    next(b for b in at.button if b.label.startswith("Delete ")).click().run()
+    assert any("cannot be undone" in w.value for w in at.warning)  # asks first
+    return next(b for b in at.button if b.label == "Yes, delete").click().run()
+
+
+def test_several_selected_projects_are_deleted_in_one_go_and_the_tab_stays():
+    _seed_projects()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_page_tab"] = "Projects"
+    _select_rows(at, "projects_table_0_False", [0, 2])
+    at.run()
+    assert not at.exception
+    assert any(b.label == "Delete 2 selected projects" for b in at.button)
+    _delete_all_selected(at)
+    assert not at.exception and not at.error
+    assert any("Deleted 2 projects" in s.value for s in at.success)
+    # still on the Projects tab, showing what is left
+    assert at.session_state["clients_page_tab"] == "Projects"
+    assert list(at.dataframe[0].value["Name"]) == ["Bravo"]
+
+
+def test_cancelling_a_bulk_delete_keeps_everything():
+    _seed_projects()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_page_tab"] = "Projects"
+    _select_rows(at, "projects_table_0_False", [0, 1])
+    at.run()
+    next(b for b in at.button if b.label.startswith("Delete ")).click().run()
+    next(b for b in at.button if b.label == "Cancel").click().run()
+    assert not at.exception
+    assert not [b for b in at.button if b.label == "Yes, delete"]
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert len(directory.list_projects(s)) == 3
+    engine.dispose()
+
+
+def test_a_project_with_letters_is_kept_while_the_others_are_deleted():
+    _seed_projects(("Alpha", "Bravo"))
+    engine = make_engine()
+    with session_scope(engine) as s:
+        mt = mts.create_message_type(s, "NOC", "en")
+        alpha = directory.list_projects(s)[0]
+        s.add(
+            Document(
+                ref="SRM/R0/001",
+                message_type_id=mt.id,
+                project_id=alpha.id,
+                language="en",
+                doc_date=dt.date(2026, 1, 1),
+            )
+        )
+    engine.dispose()
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_page_tab"] = "Projects"
+    _select_rows(at, "projects_table_0_False", [0, 1])
+    at.run()
+    _delete_all_selected(at)
+    assert not at.exception
+    message = " ".join(e.value for e in at.error)
+    assert (
+        "Deleted 1 project" in message and "Alpha" in message and "Archive" in message
+    )
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert [p.name for p in directory.list_projects(s)] == ["Alpha"]
+    engine.dispose()
+
+
+def test_several_clients_and_several_contacts_can_be_deleted_at_once():
+    engine = make_engine()
+    init_db(engine)
+    with session_scope(engine) as s:
+        for name in ("One", "Two", "Three"):
+            directory.create_client(s, name)
+            directory.create_contact(s, None, name, f"{name.lower()}@x.com")
+    engine.dispose()
+    for tab, key, kind in (
+        ("Clients", "clients_table_0_False", "client"),
+        ("Contacts", "contacts_table_0_False", "contact"),
+    ):
+        at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+        at.session_state["clients_page_tab"] = tab
+        _select_rows(at, key, [0, 1])  # Contacts and clients are sorted by name
+        at.run()
+        assert not at.exception
+        assert any(b.label == f"Delete 2 selected {kind}s" for b in at.button)
+        _delete_all_selected(at)
+        assert not at.exception and not at.error
+        assert at.session_state["clients_page_tab"] == tab
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert [c.name for c in directory.list_clients(s)] == ["Two"]
+        assert [c.name for c in directory.list_contacts(s)] == ["Two"]
+    engine.dispose()
+
+
+def test_deleting_one_project_leaves_you_on_the_projects_tab():
+    _seed_projects(("Alpha", "Bravo"))
+    at = _edit_page("edit_pick_project_0_False", 1)
+    next(b for b in at.button if b.label == "Delete project Alpha").click().run()
+    next(b for b in at.button if b.label == "Yes, delete").click().run()
+    assert not at.exception and not at.error
+    assert at.session_state["clients_page_tab"] == "Projects"
+    assert list(at.dataframe[0].value["Name"]) == ["Bravo"]
