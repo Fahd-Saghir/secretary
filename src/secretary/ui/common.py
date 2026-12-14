@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
@@ -14,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import CustomFieldDef, Document
-from secretary.services import archive, backup, sending
+from secretary.services import archive, backup, sending, word_copy
 
 
 @st.cache_resource
@@ -155,6 +157,23 @@ def render_custom_field(definition: CustomFieldDef, current: str = "", key: str 
     return st.text_input(label, value=value, key=widget_key)
 
 
+WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def word_bytes(source) -> bytes | None:
+    """An editable .docx of the letter file `source` (Word letters as they are,
+    HTML letters converted), or None when there is none or it cannot be made."""
+    if not source or not Path(source).exists():
+        return None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            made = word_copy.make_word_copy(source, Path(tmp) / "letter.docx")
+            return made.read_bytes()
+    except (ValueError, OSError):
+        logging.getLogger(__name__).exception("Word copy failed for %s", source)
+        return None
+
+
 def show_document_details(doc: Document) -> None:
     """Status, recipients, text and downloads for one sent (or failed) document."""
     st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
@@ -171,18 +190,21 @@ def show_document_details(doc: Document) -> None:
         st.write(f"**CC:** {', '.join(doc.cc_addresses)}")
     st.write(f"**BCC:** {doc.bcc_address or '(none)'}")
     st.text(doc.body)
-    for label, relative, mime in (
-        ("Download PDF", doc.pdf_file, "application/pdf"),
-        (
-            "Download HTML file"
-            if doc.docx_file.endswith(".html")
-            else "Download Word file",
-            doc.docx_file,
-            "application/octet-stream",
-        ),
-    ):
-        path = archive.absolute(relative)
-        if relative and path.exists():
-            st.download_button(
-                label, path.read_bytes(), path.name, mime, key=f"{label}_{doc.id}"
-            )
+    pdf_path = archive.absolute(doc.pdf_file)
+    if doc.pdf_file and pdf_path.exists():
+        st.download_button(
+            "Download PDF",
+            pdf_path.read_bytes(),
+            pdf_path.name,
+            "application/pdf",
+            key=f"Download PDF_{doc.id}",
+        )
+    source = archive.absolute(doc.docx_file) if doc.docx_file else None
+    if word := word_bytes(source):
+        st.download_button(
+            "Download Word file (to edit)",
+            word,
+            Path(doc.docx_file).stem + ".docx",
+            WORD_MIME,
+            key=f"Download Word file_{doc.id}",
+        )

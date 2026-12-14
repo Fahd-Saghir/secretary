@@ -15,7 +15,14 @@ from secretary.services import (
     smtp,
 )
 from secretary.services import message_types as mts
-from secretary.ui.common import db, flash, render_custom_field, show_flash
+from secretary.ui.common import (
+    WORD_MIME,
+    db,
+    flash,
+    render_custom_field,
+    show_flash,
+    word_bytes,
+)
 
 st.title("Create a letter")
 show_flash()
@@ -64,6 +71,15 @@ with db() as session:
                 "application/pdf",
                 key="download_last",
             )
+            word = word_bytes(archive.absolute(made.docx_file))
+            if word:
+                st.download_button(
+                    "Download the Word file to edit",
+                    word,
+                    Path(made.docx_file).stem + ".docx",
+                    WORD_MIME,
+                    key="download_last_word",
+                )
 
     # a contact or project added with the box below is selected on the next run
     # (it has to happen before the pickers are drawn)
@@ -306,6 +322,7 @@ with db() as session:
                     fingerprint,
                     files.pdf_path.read_bytes() if files.pdf_path else None,
                     files.pdf_error,
+                    word_bytes(files.docx_path),  # inside the temporary folder
                 )
     preview = st.session_state.get("preview")
     if preview and preview[0] == fingerprint:
@@ -315,6 +332,16 @@ with db() as session:
             )
         else:
             st.error(f"The PDF could not be created: {preview[2]}")
+        if preview[3]:
+            st.download_button(
+                "Download the Word file to edit",
+                preview[3],
+                "letter.docx",
+                WORD_MIME,
+                help="To change the letter by hand. Edits made in Word are not "
+                "saved back here: print or send that file yourself.",
+                key="download_preview_word",
+            )
 
     allow_again = False
     if st.session_state.get("confirm_duplicate"):

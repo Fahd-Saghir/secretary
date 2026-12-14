@@ -27,7 +27,7 @@ def _build(tmp_path, monkeypatch, smtp_server, invoice):
     monkeypatch.setattr(
         documents,
         "convert_to_pdf",
-        lambda docx, pdf, timeout=0: Path(pdf).write_bytes(b"%PDF") or Path(pdf),
+        lambda docx, pdf, timeout=0: (Path(pdf).write_bytes(b"%PDF"), Path(pdf))[1],
     )
     install_letters("en")
     engine = make_engine()
@@ -238,3 +238,59 @@ def test_any_contact_can_be_written_to_about_any_project(plain_data):
     at2 = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     box = next(b for b in at2.selectbox if b.label == "Client (optional)")
     assert box.value == 1 and "Other Co" in box.options
+
+
+WORD = "Download the Word file to edit"
+
+
+def test_preview_offers_the_word_file_for_editing(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    at.multiselect[0].select(1)
+    at.run()
+    assert not [d for d in at.get("download_button") if d.label == WORD]  # not yet
+    next(b for b in at.button if b.label == "Preview PDF").click().run()
+    assert not at.exception and not at.error
+    assert any(d.label == WORD for d in at.get("download_button"))
+
+
+def test_created_pdf_comes_with_a_word_file(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
+        "Only create the PDF"
+    )
+    at.run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert not at.exception and not at.error
+    labels = [d.label for d in at.get("download_button")]
+    assert "Download the PDF" in labels and WORD in labels
+
+
+def test_html_letter_gets_a_word_copy_in_preview_and_send_log(plain_data, monkeypatch):
+    """The server's letters are HTML: Word copies are made from them."""
+    mts.store_letter_template(
+        "en",
+        b"<html><body><p>{{ ref }}</p><h2>{{ subject }}</h2><div>{{ body }}</div>"
+        b"</body></html>",
+        "html",
+    )
+    monkeypatch.setattr(documents, "html_pdf_available", lambda: True)
+    monkeypatch.setattr(
+        documents,
+        "html_to_pdf",
+        lambda html, pdf: (Path(pdf).write_bytes(b"%PDF"), Path(pdf))[1],
+    )
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
+        "Only create the PDF"
+    )
+    at.run()
+    at.multiselect[0].select(1)
+    at.run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert not at.exception and not at.error
+    assert any(d.label == WORD for d in at.get("download_button"))
+    log = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
+    assert not log.exception
+    assert any(
+        d.label == "Download Word file (to edit)" for d in log.get("download_button")
+    )
