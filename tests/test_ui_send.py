@@ -1,5 +1,6 @@
 """The send screen end to end, with a fake SMTP server and no real Word."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 import secretary.ui
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import Document
-from secretary.services import directory, documents, smtp
+from secretary.services import archive, directory, documents, smtp
 from secretary.services import message_types as mts
 from secretary.services.settings import SmtpSettings, save_smtp
 
@@ -77,6 +78,11 @@ def _confirm_and_send(at, handler):
     return next(b for b in at.button if b.label == "Yes, send now").click().run()
 
 
+def _editor_args(at) -> dict:
+    """What the page gave the letter editor (the box itself runs in a browser)."""
+    return json.loads(at.get("component_instance")[0].proto.json_args)
+
+
 def _send_once(handler):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
@@ -88,8 +94,7 @@ def _send_once(handler):
     at.text_input(key="amount0_1").input("1,500")
     at.run()
     assert not at.exception
-    body = next(t for t in at.text_area if t.label.startswith("Text"))
-    assert body.value == "Dear Sam Carter"
+    assert "Dear Sam Carter" in _editor_args(at)["html"]
     assert (
         next(t for t in at.text_input if t.label == "Subject line").value == "NOC Tower"
     )
@@ -294,3 +299,81 @@ def test_html_letter_gets_a_word_copy_in_preview_and_send_log(plain_data, monkey
     assert any(
         d.label == "Download Word file (to edit)" for d in log.get("download_button")
     )
+
+
+def _html_letters(monkeypatch):
+    mts.store_letter_template(
+        "en",
+        b"<html><body><p>{{ ref }}</p><h2>{{ subject }}</h2><div>{{ body }}</div>"
+        b"</body></html>",
+        "html",
+    )
+    monkeypatch.setattr(documents, "html_pdf_available", lambda: True)
+    monkeypatch.setattr(
+        documents,
+        "html_to_pdf",
+        lambda html, pdf: (Path(pdf).write_bytes(b"%PDF"), Path(pdf))[1],
+    )
+
+
+def _create_pdf(at, editor_returns, monkeypatch):
+    """Press 'Create PDF' while the (browser-only) editor reports `editor_returns`."""
+    from secretary.ui import editor
+
+    monkeypatch.setattr(
+        editor, "letter_editor", lambda html, **kw: editor_returns(html)
+    )
+    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
+        "Only create the PDF"
+    )
+    at.run()
+    at.multiselect[0].select(1)
+    at.run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert not at.exception and not at.error
+
+
+def test_text_edited_on_the_page_is_what_the_letter_contains(plain_data, monkeypatch):
+    _html_letters(monkeypatch)
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    _create_pdf(
+        at,
+        lambda html: (
+            "<p>Dear <b>Sam</b>,</p><p><br></p>"
+            "<p style='font-size:16px'>New line</p><script>x()</script>"
+        ),
+        monkeypatch,
+    )
+    engine = make_engine()
+    with session_scope(engine) as s:
+        doc = s.scalars(select(Document)).one()
+        assert doc.body == "Dear Sam,\n\nNew line"  # plain text for the Send log
+        assert "<strong>Sam</strong>" in doc.body_html and "script" not in doc.body_html
+        letter = (archive.absolute(doc.docx_file)).read_text(encoding="utf-8")
+        assert "<strong>Sam</strong>" in letter and "font-size:12pt" in letter
+        assert "Dear Sam Carter" not in letter  # the typed text replaced the default
+    engine.dispose()
+    assert any(d.label == WORD for d in at.get("download_button"))
+
+
+def test_untouched_letter_text_stays_plain(plain_data, monkeypatch):
+    _html_letters(monkeypatch)
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    _create_pdf(at, lambda html: html, monkeypatch)  # the box hands back the same text
+    engine = make_engine()
+    with session_scope(engine) as s:
+        doc = s.scalars(select(Document)).one()
+        assert doc.body_html is None and doc.body == "Dear Sam Carter"
+    engine.dispose()
+
+
+def test_clearing_the_letter_text_is_refused(plain_data, monkeypatch):
+    from secretary.ui import editor
+
+    monkeypatch.setattr(editor, "letter_editor", lambda html, **kw: "<p><br></p>")
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    at.multiselect[0].select(1)
+    at.run()
+    assert not at.exception
+    assert any("letter text is empty" in i.value for i in at.info)
+    assert not [b for b in at.button if b.label in ("Send email", "Create PDF")]

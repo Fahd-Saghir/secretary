@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  The letter text editor shown on the "Create a letter" page.
+  A small, self-contained rich-text box (no outside libraries, nothing is
+  downloaded): it talks to Streamlit with the plain component messages.
+  It hands back HTML; the server cleans it again (services/rich_text.py).
+-->
+<style>
+  :root { --line: #d5dae1; --ink: #1f2937; --accent: #1a5fb4; --soft: #f3f5f8; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, "Noto Sans", Arial, sans-serif;
+    color: var(--ink); display: flex; flex-direction: column;
+  }
+  #bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 3px;
+    padding: 6px 8px; background: var(--soft);
+    border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0;
+  }
+  #bar button, #bar select {
+    height: 30px; min-width: 30px; padding: 0 8px; font: inherit; font-size: 14px;
+    color: var(--ink); background: #fff; border: 1px solid var(--line);
+    border-radius: 6px; cursor: pointer;
+  }
+  #bar button:hover, #bar select:hover { border-color: var(--accent); }
+  #bar button:active { background: #e3ecf8; }
+  #bar .sep { width: 1px; height: 22px; background: var(--line); margin: 0 5px; }
+  #page {
+    flex: 1; min-height: 0; overflow: auto; background: #fff; outline: none;
+    padding: 18px 26px; font-size: 10.5pt; line-height: 1.5;  /* 10.5pt means "the letter's own size" */
+    border: 1px solid var(--line); border-radius: 0 0 8px 8px;
+    overflow-wrap: anywhere;
+  }
+  #page:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(26,95,180,.15); }
+  #page p { margin: 0; min-height: 1.5em; }
+  #page ul, #page ol { margin: 0; padding-inline-start: 1.7em; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button data-cmd="undo" title="Undo (Ctrl+Z)">&#8630;</button>
+  <button data-cmd="redo" title="Redo (Ctrl+Y)">&#8631;</button>
+  <span class="sep"></span>
+  <button data-cmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+  <button data-cmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+  <button data-cmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+  <select id="size" title="Font size (select the text first)">
+    <option value="">Size</option>
+    <option>9</option><option>10</option><option>11</option><option>12</option>
+    <option>13</option><option>14</option><option>16</option><option>18</option>
+    <option>20</option><option>24</option><option>28</option>
+  </select>
+  <span class="sep"></span>
+  <button data-cmd="justifyLeft" title="Align left">&#8676;</button>
+  <button data-cmd="justifyCenter" title="Centre">&#8596;</button>
+  <button data-cmd="justifyRight" title="Align right">&#8677;</button>
+  <button data-cmd="justifyFull" title="Justify">&#9776;</button>
+  <span class="sep"></span>
+  <button data-cmd="insertUnorderedList" title="Bullet list">&#8226;&#8801;</button>
+  <button data-cmd="insertOrderedList" title="Numbered list">1.&#8801;</button>
+  <span class="sep"></span>
+  <button data-dir="ltr" title="Left-to-right text">LTR</button>
+  <button data-dir="rtl" title="Right-to-left text (Arabic)">RTL</button>
+  <span class="sep"></span>
+  <button data-cmd="removeFormat" title="Clear formatting of the selected text">Clear</button>
+</div>
+<div id="page" contenteditable="true" spellcheck="true"></div>
+
+<script>
+const page = document.getElementById("page");
+const sizeBox = document.getElementById("size");
+let token = null, lastSent = null, timer = null, saved = null;
+
+// ---- talking to Streamlit -----------------------------------------------------
+function post(type, extra) {
+  window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, extra), "*");
+}
+window.addEventListener("message", (event) => {
+  if (!event.data || event.data.type !== "streamlit:render") return;
+  const args = event.data.args || {};
+  page.dir = args.dir === "rtl" ? "rtl" : "ltr";
+  if (args.token !== token) {  // a new letter text: replace what is on the page
+    token = args.token;
+    page.innerHTML = args.html || "<p><br></p>";
+    lastSent = page.innerHTML;
+  }
+  post("streamlit:setFrameHeight", { height: args.height || 420 });
+});
+post("streamlit:componentReady", { apiVersion: 1 });
+
+function emitNow() {
+  clearTimeout(timer);
+  keepBlocks();
+  const html = page.innerHTML;
+  if (html === lastSent) return;
+  lastSent = html;
+  post("streamlit:setComponentValue", { value: html, dataType: "json" });
+}
+function emitSoon() {
+  clearTimeout(timer);
+  timer = setTimeout(emitNow, 600);
+}
+
+// the page always holds paragraphs, never loose text
+function keepBlocks() {
+  if (!page.firstChild || page.innerHTML === "<br>") page.innerHTML = "<p><br></p>";
+}
+document.execCommand("defaultParagraphSeparator", false, "p");
+
+// ---- the selection ------------------------------------------------------------
+document.addEventListener("selectionchange", () => {
+  const sel = getSelection();
+  if (sel.rangeCount && page.contains(sel.anchorNode)) saved = sel.getRangeAt(0).cloneRange();
+});
+function restore() {
+  page.focus();
+  if (!saved) return;
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(saved);
+}
+function blocksInSelection() {
+  const sel = getSelection();
+  if (!sel.rangeCount) return [];
+  const range = sel.getRangeAt(0);
+  return [...page.children].filter((c) => range.intersectsNode(c));
+}
+
+// ---- toolbar ------------------------------------------------------------------
+document.getElementById("bar").addEventListener("mousedown", (e) => {
+  if (e.target.tagName !== "SELECT" && e.target.tagName !== "OPTION") e.preventDefault();
+});
+document.querySelectorAll("[data-cmd]").forEach((button) => {
+  button.addEventListener("click", () => {
+    restore();
+    document.execCommand(button.dataset.cmd, false, null);
+    emitSoon();
+  });
+});
+document.querySelectorAll("[data-dir]").forEach((button) => {
+  button.addEventListener("click", () => {
+    restore();
+    for (const block of blocksInSelection()) {
+      block.setAttribute("dir", button.dataset.dir);
+      block.style.direction = button.dataset.dir;
+    }
+    emitSoon();
+  });
+});
+sizeBox.addEventListener("change", () => {
+  const points = sizeBox.value;
+  sizeBox.value = "";
+  if (!points) return;
+  restore();
+  const sel = getSelection();
+  if (!sel.rangeCount) return;
+  if (sel.isCollapsed) {  // nothing selected: the whole paragraph
+    for (const block of blocksInSelection()) block.style.fontSize = points + "pt";
+    emitSoon();
+    return;
+  }
+  document.execCommand("styleWithCSS", false, false);
+  document.execCommand("fontSize", false, "7");
+  const made = [];
+  page.querySelectorAll('font[size="7"]').forEach((font) => {
+    const span = document.createElement("span");
+    span.style.fontSize = points + "pt";
+    while (font.firstChild) span.appendChild(font.firstChild);
+    span.querySelectorAll("[style*='font-size']").forEach((inner) => inner.style.removeProperty("font-size"));
+    font.replaceWith(span);
+    made.push(span);
+  });
+  if (made.length) {
+    const range = document.createRange();
+    range.setStartBefore(made[0]);
+    range.setEndAfter(made[made.length - 1]);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+  emitSoon();
+});
+
+// ---- typing and pasting -------------------------------------------------------
+page.addEventListener("input", emitSoon);
+page.addEventListener("blur", emitNow);
+
+const escapeText = (text) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const SKIP = new Set(["SCRIPT", "STYLE", "META", "LINK", "TITLE", "HEAD", "NOSCRIPT", "IFRAME", "OBJECT", "SVG", "IMG"]);
+const BLOCK = { P: "p", DIV: "p", H1: "p", H2: "p", H3: "p", H4: "p", H5: "p", H6: "p", LI: "li", UL: "ul", OL: "ol" };
+
+// pasted text keeps its bold, italic, underline, lists and paragraphs, and takes
+// the letter's own font and size (sizes from other programs are dropped)
+function cleanPaste(node) {
+  let out = "";
+  node.childNodes.forEach((child) => {
+    if (child.nodeType === 3) { out += escapeText(child.nodeValue.replace(/\s+/g, " ")); return; }
+    if (child.nodeType !== 1 || SKIP.has(child.tagName)) return;
+    if (child.tagName === "BR") { out += "<br>"; return; }
+    let inner = cleanPaste(child);
+    const style = child.style || {};
+    const weight = style.fontWeight;
+    if (["B", "STRONG"].includes(child.tagName) || weight === "bold" || Number(weight) >= 600) inner = "<strong>" + inner + "</strong>";
+    if (["I", "EM"].includes(child.tagName) || style.fontStyle === "italic") inner = "<em>" + inner + "</em>";
+    if (child.tagName === "U" || (style.textDecorationLine || style.textDecoration || "").includes("underline")) inner = "<u>" + inner + "</u>";
+    const tag = BLOCK[child.tagName];
+    if (tag) {
+      const align = ["left", "right", "center", "justify"].includes(style.textAlign) ? ' style="text-align:' + style.textAlign + '"' : "";
+      const dir = ["ltr", "rtl"].includes(child.getAttribute("dir")) ? ' dir="' + child.getAttribute("dir") + '"' : "";
+      out += "<" + tag + dir + (tag === "ul" || tag === "ol" ? "" : align) + ">" + (inner || "<br>") + "</" + tag + ">";
+    } else {
+      out += inner;
+    }
+  });
+  return out;
+}
+page.addEventListener("paste", (event) => {
+  event.preventDefault();
+  const clip = event.clipboardData;
+  const html = clip.getData("text/html");
+  let out;
+  if (html) {
+    out = cleanPaste(new DOMParser().parseFromString(html, "text/html").body);
+  } else {
+    const lines = clip.getData("text/plain").replace(/\r/g, "").split("\n");
+    out = lines.map((line) => "<p>" + (line ? escapeText(line) : "<br>") + "</p>").join("");
+  }
+  const single = out.match(/^<p(?: [^>]*)?>((?:(?!<p[ >]).)*)<\/p>$/s);
+  document.execCommand("insertHTML", false, single ? single[1] : out);
+  emitSoon();
+});
+</script>
+</body>
+</html>

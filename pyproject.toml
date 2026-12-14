@@ -13,7 +13,7 @@ dependencies = [
     "openpyxl>=3.1.5",
     "pywin32>=312 ; sys_platform == 'win32'",
     "sqlalchemy>=2.1.9",
-    "streamlit>=1.68.0",
+    "streamlit[pdf]>=1.68.0",
 ]
 
 [project.optional-dependencies]
