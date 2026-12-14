@@ -14,17 +14,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import io
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from docx import Document as new_document
+from docx import Document as open_document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Emu, Pt, RGBColor
+from docx.text.paragraph import Paragraph
 from lxml import etree
 from lxml import html as lxml_html
 
@@ -456,6 +460,12 @@ class _Builder:
     def line_break(self, owner) -> None:
         if self.paragraph is None:
             self._new_paragraph(self._block_style(owner))
+        if (
+            not self.paragraph.runs
+            and owner.getnext() is None
+            and not (owner.tail or "").strip()
+        ):
+            return  # <p><br></p> is one blank line; a break would make it two
         self.paragraph.add_run().add_break()
         self.line_start = True
 
@@ -531,6 +541,19 @@ class _Builder:
         self.space_before = 8.0
         self.paragraph = None
 
+    def _list_marker(self, item) -> None:
+        """Start a list item's paragraph with its bullet or number."""
+        parent = item.getparent()
+        siblings = [c for c in parent if c.tag == "li"] if parent is not None else []
+        if parent is not None and parent.tag == "ol":
+            marker = f"{siblings.index(item) + 1}. "
+        else:
+            marker = "\u2022 "
+        paragraph = self._new_paragraph(self._block_style(item))
+        paragraph.paragraph_format.left_indent = Cm(0.7)
+        paragraph.paragraph_format.first_line_indent = Cm(-0.7)
+        self.text(marker, item)
+
     # -- walking --
     def visit(self, el) -> None:
         tag = el.tag
@@ -569,6 +592,8 @@ class _Builder:
             top, _, _, _ = _box(style.get("margin"), style.font_pt)
             top = _length(style.get("margin-top"), style.font_pt) or top
             self.space_before = max(self.space_before, top)
+        if tag == "li":
+            self._list_marker(el)
         self.text(el.text, el)
         for child in el:
             self.visit(child)
@@ -610,3 +635,69 @@ def html_to_docx(source: str, out_path: Path | str) -> Path:
     out_path = Path(out_path)
     _Converter(root).convert(out_path)
     return out_path
+
+
+# ---- formatted letter text inside a Word letter ----------------------------------
+
+BODY_MARKER = (
+    "[[LETTER-BODY-7F3A91]]"  # stands in for {{ body }} while the file is filled
+)
+
+
+def _paragraphs_everywhere(document):
+    """Every paragraph of the document body, including those in tables."""
+    for paragraph in document.element.body.iter(qn("w:p")):
+        yield Paragraph(paragraph, document._body)
+
+
+def fill_rich_body(docx_path: Path | str, html: str, plain: str) -> None:
+    """Put the formatted letter text where BODY_MARKER stands in a filled-in
+    Word letter. The new paragraphs take the font size, font and alignment of
+    the paragraph that held the placeholder. If the placeholder shares its
+    paragraph with other text, only `plain` (no formatting) is put in."""
+    document = open_document(str(docx_path))
+    for paragraph in list(_paragraphs_everywhere(document)):
+        if BODY_MARKER not in paragraph.text:
+            continue
+        if paragraph.text.strip() == BODY_MARKER:
+            _replace_with_blocks(paragraph, html)
+        else:
+            for run in paragraph.runs:
+                run.text = run.text.replace(BODY_MARKER, plain)
+    document.save(str(docx_path))
+
+
+def _replace_with_blocks(paragraph, html: str) -> None:
+    p_pr = paragraph._p.pPr
+    rtl = p_pr is not None and p_pr.find(qn("w:bidi")) is not None
+    run = paragraph.runs[0] if paragraph.runs else None
+    size = (run.font.size if run else None) or paragraph.style.font.size
+    name = (run.font.name if run else None) or paragraph.style.font.name
+    css = f"font-size:{size.pt if size else _DEFAULT_PT:g}pt"
+    if name:
+        css += f";font-family:'{name}'"
+    wrapper = (
+        f'<html><body dir="{"rtl" if rtl else "ltr"}" style="{css}"><div>{html}</div>'
+        "</body></html>"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        built = html_to_docx(wrapper, Path(tmp) / "body.docx")
+        blocks = [
+            copy.deepcopy(e)
+            for e in open_document(str(built)).element.body
+            if e.tag != qn("w:sectPr")
+        ]
+    for block in blocks:
+        if block.tag == qn("w:p") and p_pr is not None:
+            _inherit_paragraph_settings(block, p_pr)
+        paragraph._p.addprevious(block)
+    paragraph._p.getparent().remove(paragraph._p)
+
+
+def _inherit_paragraph_settings(block, template_p_pr) -> None:
+    """Give a new paragraph the alignment and direction of the template's."""
+    target = block.get_or_add_pPr()
+    for tag in ("w:bidi", "w:jc", "w:ind"):
+        found = template_p_pr.find(qn(tag))
+        if found is not None and target.find(qn(tag)) is None:
+            _insert(target, copy.deepcopy(found), _PPR)
