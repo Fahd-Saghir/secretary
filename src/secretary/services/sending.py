@@ -39,6 +39,7 @@ from secretary.services import (
     custom_fields,
     documents,
     invoices,
+    letter_style,
     refs,
     rich_text,
     smtp,
@@ -183,7 +184,11 @@ def preview(
     """Render with the suggested ref, without reserving it or sending anything."""
     rendered = render(session, draft, suggested_ref(session, draft))
     files = documents.render_files(
-        mts.letter_path(draft.language), rendered.context, out_dir, "preview"
+        mts.letter_path(draft.language),
+        rendered.context,
+        out_dir,
+        "preview",
+        letter_style.load_style(session, draft.language),
     )
     return rendered, files
 
@@ -276,11 +281,12 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     letter = mts.letter_path(draft.language)
     if not documents.pdf_engine_available(letter):
         raise documents.RenderError(documents.pdf_engine_missing_message(letter))
+    style = letter_style.load_style(session, draft.language)
     # Dry run, including the letter fill: problems found now cost no ref number.
     trial = render(session, draft, suggested_ref(session, draft))
     with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
         documents.render_source(
-            letter, trial.context, Path(tmp) / ("dry" + letter.suffix)
+            letter, trial.context, Path(tmp) / ("dry" + letter.suffix), style
         )
     if draft.send_email:  # a broken email note must not cost a reference number
         cover.render_cover_note(draft.language, trial.context)
@@ -332,7 +338,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
             "of this project so it cannot repeat."
         ) from None
 
-    _deliver(session, doc, rendered, settings)
+    _deliver(session, doc, rendered, settings, style)
     return doc
 
 
@@ -341,6 +347,7 @@ def _deliver(
     doc: Document,
     rendered: Rendered,
     settings: SmtpSettings | None,
+    style: letter_style.Style,
 ) -> None:
     try:
         docx_path = archive.absolute(doc.docx_file)
@@ -354,6 +361,7 @@ def _deliver(
             rendered.context,
             docx_path.parent,
             docx_path.stem,
+            style,
         )
         if files.pdf_path is None:
             raise documents.RenderError(files.pdf_error)

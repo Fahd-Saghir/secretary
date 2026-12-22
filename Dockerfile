@@ -1,8 +1,8 @@
 FROM python:3.12-slim
 
-# Arabic-capable fonts for the PDF renderer
+# Arabic-capable fonts, and look-alikes of Arial, Times New Roman and Calibri, for the PDF renderer
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-noto-core fonts-noto-ui-core libpango-1.0-0 libpangoft2-1.0-0 \
+    && apt-get install -y --no-install-recommends fonts-noto-core fonts-noto-ui-core fonts-liberation fonts-crosextra-carlito libpango-1.0-0 libpangoft2-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv

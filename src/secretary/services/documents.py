@@ -16,7 +16,7 @@ from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup, escape
 
 from secretary.db.models import Authority, Client, Contact, CustomFieldDef, Project
-from secretary.services import rich_text, word_copy
+from secretary.services import letter_style, rich_text, word_copy
 from secretary.services.directory import contact_label
 
 
@@ -175,13 +175,22 @@ def docx_variables(template_path: Path | str) -> set[str]:
         raise RenderError(f"The Word file could not be read: {e}") from None
 
 
-def render_docx(template_path: Path | str, context: dict, out_path: Path | str) -> Path:
-    """Fill a Word template and save it. Line breaks in values are kept."""
+def render_docx(
+    template_path: Path | str,
+    context: dict,
+    out_path: Path | str,
+    style: letter_style.Style = letter_style.NO_STYLE,
+) -> Path:
+    """Fill a Word template and save it. Line breaks in values are kept. The
+    style sets paper and margins, the font, size and spacing of the letter text
+    (only the text that replaces {{ body }}) and the official letter's stamp."""
     values = {
         k: Listing(v) if isinstance(v, str) and "\n" in v else v
         for k, v in context.items()
     }
     rich = context.get("body_html") or ""
+    if not rich and style.changes_text:  # the text is restyled like edited text
+        rich = rich_text.from_text(context.get("body", ""))
     if rich:  # formatted text goes in after the fill, in place of this marker
         values["body"] = word_copy.BODY_MARKER
     try:
@@ -199,12 +208,24 @@ def render_docx(template_path: Path | str, context: dict, out_path: Path | str) 
         raise RenderError(f"The Word file could not be filled in: {e}") from None
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    letter_style.apply_docx_page(doc.docx, style)
     doc.save(str(out_path))
     if rich:
         try:
-            word_copy.fill_rich_body(out_path, rich, context.get("body", ""))
+            word_copy.fill_rich_body(
+                out_path,
+                rich,
+                context.get("body", ""),
+                style.font,
+                style.font_size_pt,
+                style.line_spacing,
+            )
         except Exception as e:  # noqa: BLE001 - a broken file must not pass silently
             raise RenderError(f"The letter text could not be put in: {e}") from None
+    try:
+        letter_style.add_docx_stamp(out_path, style, context.get("official", True))
+    except ValueError as e:
+        raise RenderError(str(e)) from None
     return out_path
 
 
@@ -339,16 +360,25 @@ def html_variables(source: str) -> set[str]:
         ) from None
 
 
-def render_html(template_path: Path | str, context: dict, out_path: Path | str) -> Path:
-    """Fill an HTML letter and save it. Values are escaped; line breaks become <br>."""
+def render_html(
+    template_path: Path | str,
+    context: dict,
+    out_path: Path | str,
+    style: letter_style.Style = letter_style.NO_STYLE,
+) -> Path:
+    """Fill an HTML letter and save it. Values are escaped; line breaks become <br>.
+    The style is applied like in render_docx."""
     values = {
         k: Markup(escape(v).replace("\n", Markup("<br>")))
         if isinstance(v, str) and "\n" in v
         else v
         for k, v in context.items()
     }
-    if context.get("body_html"):  # edited on the page: already cleaned HTML
+    edited = bool(context.get("body_html"))
+    if edited:  # edited on the page: already cleaned HTML
         values["body"] = rich_text.for_letter(context["body_html"])
+    if style.changes_text and "body" in values:
+        values["body"] = letter_style.wrap_html_body(values["body"], style, edited)
     try:
         source = Path(template_path).read_text(encoding="utf-8")
         html = _html_env.from_string(source).render(values)
@@ -362,6 +392,10 @@ def render_html(template_path: Path | str, context: dict, out_path: Path | str) 
         ) from None
     except Exception as e:  # noqa: BLE001 - e.g. blocked expressions, bad encoding
         raise RenderError(f"The HTML file could not be filled in: {e}") from None
+    try:
+        html = letter_style.style_html(html, style, context.get("official", True))
+    except ValueError as e:
+        raise RenderError(str(e)) from None
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
@@ -404,11 +438,16 @@ def pdf_engine_missing_message(template_path: Path | str) -> str:
     return "Microsoft Word is required to create PDFs but was not found."
 
 
-def render_source(template_path: Path | str, context: dict, out_path: Path | str):
+def render_source(
+    template_path: Path | str,
+    context: dict,
+    out_path: Path | str,
+    style: letter_style.Style = letter_style.NO_STYLE,
+):
     """Fill the letter template (Word or HTML, by file type)."""
     if is_html(template_path):
-        return render_html(template_path, context, out_path)
-    return render_docx(template_path, context, out_path)
+        return render_html(template_path, context, out_path, style)
+    return render_docx(template_path, context, out_path, style)
 
 
 @dataclass
@@ -419,14 +458,20 @@ class RenderedFiles:
 
 
 def render_files(
-    template_path: Path | str, context: dict, out_dir: Path, stem: str
+    template_path: Path | str,
+    context: dict,
+    out_dir: Path,
+    stem: str,
+    style: letter_style.Style = letter_style.NO_STYLE,
 ) -> RenderedFiles:
     """Fill the Word template and convert it to PDF. A Word problem is reported
     in `pdf_error` so the Word file is still available; template problems
     raise RenderError."""
     html = is_html(template_path)
     suffix = ".html" if html else ".docx"
-    docx_path = render_source(template_path, context, out_dir / f"{stem}{suffix}")
+    docx_path = render_source(
+        template_path, context, out_dir / f"{stem}{suffix}", style
+    )
     result = RenderedFiles(docx_path, None)
     try:
         convert = html_to_pdf if html else convert_to_pdf

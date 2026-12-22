@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from secretary.db.models import CustomFieldDef, Project
+from secretary.services import variables
 
 FIELD_TYPES = ("text", "long_text", "number", "date", "dropdown")
 SCOPES = ("project", "message_type")
@@ -18,23 +19,7 @@ _NUMBER_RE = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 _THOUSANDS_RE = re.compile(r"[+-]?\d{1,3}(,\d{3})+(\.\d+)?")
 
 # Placeholder names the program fills itself; custom message fields can't reuse them.
-RESERVED_KEYS = frozenset(
-    {
-        "client",
-        "project",
-        "authority",
-        "contact",
-        "contacts",
-        "recipient",
-        "date",
-        "date_long",
-        "date_iso",
-        "ref",
-        "subject",
-        "body",
-        "official",  # True when the letter carries the stamp
-    }
-)
+RESERVED_KEYS = variables.BUILT_IN_NAMES
 
 
 # Words that mean something to the template engine; as a placeholder name they

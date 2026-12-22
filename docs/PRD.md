@@ -53,7 +53,7 @@ Storage: SQLite database plus an archive folder `Archive/<Client>/<Project>/<Yea
 Every email is BCC'd to the primary user's address (configurable).
 
 ### 7.2 Documents (P0)
-- Templates are Word `.docx` files containing placeholders (for example `{{ref}}`, `{{date}}`, `{{recipient}}`, `{{project}}`, `{{body}}`, `{{amount}}`). Letterhead, stamp and layout come from the template untouched.
+- Templates are Word `.docx` files containing placeholders (for example `{{ref}}`, `{{date}}`, `{{recipient}}`, `{{project}}`, `{{body}}`, `{{amount}}`). Letterhead, stamp and layout come from the template; in Settings the stamp image and its position, plus paper, margins, and the font, size and line spacing of the letter text, can also be set per language (empty means the template's own look; old letters are never changed).
 - Engine: docxtpl (Jinja in docx); PDF conversion through Word.
 - Both .docx and PDF are archived. The PDF is what gets attached.
 
@@ -105,6 +105,7 @@ Defined through an admin screen (no code edits). Each message type has:
 - Test-email button in settings.
 - One-click backup of database and archive folder to a local folder chosen in settings (timestamped copies, old ones kept).
 - Full send log viewable in the app.
+- Letter templates: download the stored template, a table of every variable (what it prints, example, where it works; searchable and downloadable as Excel) and a per-language Letter style section (stamp image and position, paper, margins, font, size, line spacing) with a preview of a sample letter.
 
 ## 8. Non-functional requirements
 - **Simplicity:** the primary user needs no technical knowledge; the main screen is the send flow.

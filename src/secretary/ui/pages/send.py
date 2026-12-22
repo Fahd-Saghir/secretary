@@ -11,6 +11,7 @@ from secretary.services import (
     backup,
     custom_fields,
     directory,
+    letter_style,
     rich_text,
     sending,
     smtp,
@@ -257,7 +258,11 @@ with db() as session:
         horizontal=True,
         key="send_official",
     ).startswith("Official")
-    if official and not mts.has_stamp_switch(language):
+    if (
+        official
+        and not mts.has_stamp_switch(language)
+        and not letter_style.has_app_stamp(language)
+    ):
         st.caption(
             "The letter template has no stamp switch, so the stamp is always shown. "
             "See Settings > Letter templates."
