@@ -23,35 +23,13 @@ from secretary.db.models import (
     Project,
 )
 from secretary.db.session import data_dir
-from secretary.services import custom_fields, documents
+from secretary.services import custom_fields, documents, letter_style, variables
 from secretary.services.directory import find_duplicate, valid_email
 
 LANGUAGES = {"en": "English", "ar": "Arabic"}
 RTL_LANGUAGES = frozenset({"ar"})
 NAME_MAX = 200
 MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
-# Inputs that only invoice-type messages have; usable in their subject and text.
-INVOICE_KEYS = frozenset({"amount", "due_date"})
-# What a subject, text or letter template can use, with a short description.
-PLACEHOLDERS = [
-    ("ref", "Reference number"),
-    ("date", "Date as 04/12/2026"),
-    ("date_long", "Date as 4 December 2026"),
-    ("client.name", "Client name"),
-    ("client.address", "Client address (several lines)"),
-    ("project.name", "Project name"),
-    ("project.code", "Project code"),
-    ("authority.name", "Authority name"),
-    ("authority.address", "Authority address (several lines)"),
-    ("contact.title", "First chosen contact's title"),
-    ("contact.name", "First chosen contact's name (may be empty)"),
-    ("contact.email", "First chosen contact's email (may be empty)"),
-    (
-        "contacts",
-        "All chosen contacts, e.g. `{% for c in contacts %}{{ c.title }}{% endfor %}`",
-    ),
-    ("recipient", "Ready-made recipient block: title – name, authority, address"),
-]
 
 
 def templates_root() -> Path:
@@ -81,24 +59,44 @@ def letter_variables(path: Path) -> set[str]:
     return documents.docx_variables(path)
 
 
-def letter_problems(language: str) -> list[str]:
-    """Why the letter template of this language cannot be used (empty = fine)."""
-    name = LANGUAGES.get(language, language)
+@dataclass
+class LetterReport:
+    """What an uploaded letter template uses."""
+
+    used: set[str]
+    unknown: set[str]
+    error: str = ""
+
+
+def letter_report(language: str) -> LetterReport | None:
+    """The placeholders the letter template uses and which of them are unknown;
+    None when no template is uploaded."""
     path = letter_path(language)
     if not path.exists():
-        return [f"{name}: no letter template uploaded (see Settings)."]
+        return None
     try:
         used = letter_variables(path)
     except documents.RenderError as e:
-        return [f"{name} letter template: {e}"]
-    unknown = used - custom_fields.RESERVED_KEYS - INVOICE_KEYS
+        return LetterReport(set(), set(), str(e))
+    return LetterReport(used, used - variables.allowed_names("letter", True))
+
+
+def letter_problems(language: str) -> list[str]:
+    """Why the letter template of this language cannot be used (empty = fine).
+    A missing {{ ref }} is only a warning on Settings, never a problem."""
+    name = LANGUAGES.get(language, language)
+    report = letter_report(language)
+    if report is None:
+        return [f"{name}: no letter template uploaded (see Settings)."]
+    if report.error:
+        return [f"{name} letter template: {report.error}"]
     problems = []
-    if unknown:
+    if report.unknown:
         problems.append(
             f"{name} letter template uses unknown placeholders: "
-            + ", ".join(sorted(unknown))
+            + ", ".join(sorted(report.unknown))
         )
-    if "body" not in used:
+    if "body" not in report.used:
         problems.append(f"{name} letter template has no {{{{ body }}}} placeholder.")
     return problems
 
@@ -115,13 +113,10 @@ def has_stamp_switch(language: str) -> bool:
         return True  # reported elsewhere
 
 
-def store_letter_template(
-    language: str, content: bytes, kind: str = "docx"
-) -> set[str]:
+def store_letter_template(language: str, content: bytes, kind: str = "docx") -> None:
     """Save an uploaded .docx or .html as the letter template of this language
-    (replacing the other kind). Returns the placeholder names it uses so the
-    caller can warn about unknown ones. A bad upload never damages the template
-    that already works."""
+    (replacing the other kind). A bad upload never damages the template that
+    already works."""
     if language not in LANGUAGES:
         raise ValueError("Unknown language.")
     if kind not in ("docx", "html"):
@@ -148,9 +143,9 @@ def store_letter_template(
         with os.fdopen(handle, "wb") as f:
             f.write(content)
         if kind == "html":  # rejects broken placeholders
-            variables = documents.html_variables(content.decode("utf-8"))
+            documents.html_variables(content.decode("utf-8"))
         else:
-            variables = documents.docx_variables(staged)
+            documents.docx_variables(staged)
         try:
             os.replace(staged, target)
         except OSError:  # e.g. the file is open in Word or locked by antivirus
@@ -164,7 +159,6 @@ def store_letter_template(
         other.unlink(missing_ok=True)  # one letter per language, never two
     finally:
         staged.unlink(missing_ok=True)
-    return variables
 
 
 # ---- message types -------------------------------------------------------------
@@ -283,6 +277,37 @@ class SampleRender:
     files: documents.RenderedFiles
 
 
+def _sample_context(
+    session: Session,
+    language: str,
+    invoice: bool,
+    subject: str = "",
+    body: str = "",
+) -> dict:
+    """Fake client, project, authority and contact for test renders."""
+    params = (
+        {"amount": "1000", "due_date": dt.date.today().isoformat()} if invoice else {}
+    )
+    project_values = {
+        f.key: documents.sample_value(f)
+        for f in custom_fields.list_definitions(session, "project")
+    }
+    return documents.build_context(
+        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
+        Project(
+            name="Sample Project", code="SP-01", notes="", custom_values=project_values
+        ),
+        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
+        dt.date.today(),
+        "SAMPLE-0001",
+        subject,
+        body,
+        params,
+        language,
+        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
+    )
+
+
 def render_sample(
     session: Session, mt: MessageType, template: MessageTemplate, out_dir: Path
 ) -> SampleRender:
@@ -292,33 +317,75 @@ def render_sample(
     path = letter_path(template.language)
     if not path.exists():
         raise documents.RenderError("Upload a letter template for this language first.")
-    params = (
-        {"amount": "1000", "due_date": dt.date.today().isoformat()}
-        if mt.tracked_as_invoice
-        else {}
-    )
-    project_values = {
-        f.key: documents.sample_value(f)
-        for f in custom_fields.list_definitions(session, "project")
-    }
-    context = documents.build_context(
-        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
-        Project(
-            name="Sample Project", code="SP-01", notes="", custom_values=project_values
-        ),
-        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
-        dt.date.today(),
-        "SAMPLE-0001",
-        "",
-        "",
-        params,
-        template.language,
-        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
-    )
+    context = _sample_context(session, template.language, mt.tracked_as_invoice)
     context["subject"] = documents.render_subject(template.subject_template, context)
     context["body"] = documents.render_text(template.body_template, context)
-    files = documents.render_files(path, context, out_dir, "test")
+    try:
+        style = letter_style.load_style(session, template.language)
+    except ValueError as e:
+        raise documents.RenderError(str(e)) from None
+    files = documents.render_files(path, context, out_dir, "test", style)
     return SampleRender(context["subject"], context["body"], files)
+
+
+# Fake letter text for the style preview: a few paragraphs, so the spacing shows.
+STYLE_SAMPLE_TEXT = {
+    "en": (
+        "Style preview",
+        (
+            "Dear Sir,\n\n"
+            "This is made-up text to show how the letter looks: the font, its size and "
+            "the space between the lines. It does not refer to any real letter.\n\n"
+            "A second paragraph follows, long enough to run over more than one line, so "
+            "that the line spacing and the margins can be judged on the page.\n\n"
+            "Yours faithfully,"
+        ),
+    ),
+    "ar": (
+        "معاينة الشكل",
+        (
+            "السيد / المحترم،\n\n"
+            "تحية طيبة وبعد،\n\n"
+            "هذا نص تجريبي لمعاينة شكل الكتاب، ويُظهر الخط وحجمه والمسافة بين الأسطر. "
+            "لا علاقة لهذا النص بأي كتاب حقيقي.\n\n"
+            "فقرة ثانية أطول قليلاً، لتمتد على أكثر من سطر ويظهر أثر المسافة بين الأسطر "
+            "والهوامش على الصفحة.\n\n"
+            "وتفضلوا بقبول فائق الاحترام والتقدير."
+        ),
+    ),
+}
+
+
+def render_style_preview(
+    session: Session,
+    language: str,
+    style: letter_style.Style,
+    out_dir: Path,
+) -> tuple[documents.RenderedFiles, str]:
+    """A fake letter made with `style` (which need not be saved), and a note on
+    how it was made. Nothing is stored. Raises ValueError (RenderError) for a bad
+    style, a missing template, or a Word letter without Word to make the PDF."""
+    letter_style.validate(style)
+    path = letter_path(language)
+    name = LANGUAGES.get(language, language)
+    if not path.exists():
+        raise documents.RenderError(
+            f"Upload the {name} letter template first (Settings > Letter templates)."
+        )
+    if not documents.is_html(path) and not documents.word_available():
+        raise documents.RenderError(
+            "Microsoft Word is not installed on this computer, so a Word letter "
+            "cannot be previewed as PDF. Download the current template under "
+            "Letter templates, change it in Word and upload it again."
+        )
+    context = _sample_context(session, language, True, *STYLE_SAMPLE_TEXT[language])
+    files = documents.render_files(path, context, out_dir, "style-preview", style)
+    note = (
+        "Made with the HTML engine (WeasyPrint); no Word needed."
+        if documents.is_html(path)
+        else "Made with Microsoft Word."
+    )
+    return files, note
 
 
 # ---- checks -----------------------------------------------------------------
@@ -326,8 +393,7 @@ def render_sample(
 
 def allowed_placeholders(mt: MessageType) -> set[str]:
     """Names usable in the subject and text of this message type."""
-    names = set(custom_fields.RESERVED_KEYS)
-    return names | INVOICE_KEYS if mt.tracked_as_invoice else names
+    return set(variables.allowed_names("text", mt.tracked_as_invoice))
 
 
 def check_template(mt: MessageType, template: MessageTemplate) -> list[str]:
@@ -338,11 +404,11 @@ def check_template(mt: MessageType, template: MessageTemplate) -> list[str]:
         problems.append(f"{lang}: the subject is empty.")
     if not template.body_template.strip():
         problems.append(f"{lang}: the text is empty.")
-    allowed = allowed_placeholders(mt)
-    for label, text in (
-        ("subject", template.subject_template),
-        ("text", template.body_template),
+    for label, place, text in (
+        ("subject", "subject", template.subject_template),
+        ("text", "text", template.body_template),
     ):
+        allowed = variables.allowed_names(place, mt.tracked_as_invoice)
         try:
             unknown = documents.text_variables(text) - allowed
         except documents.RenderError as e:

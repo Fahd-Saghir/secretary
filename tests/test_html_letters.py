@@ -20,8 +20,8 @@ def data(tmp_path, monkeypatch):
 def test_store_html_letter_replaces_word_one():
     install_letters("en")
     assert mts.letter_path("en").suffix == ".docx"
-    used = mts.store_letter_template("en", LETTER.encode(), "html")
-    assert {"ref", "subject", "body"} <= used
+    mts.store_letter_template("en", LETTER.encode(), "html")
+    assert {"ref", "subject", "body"} <= mts.letter_report("en").used
     assert mts.letter_path("en").suffix == ".html"
     assert not mts.letter_path("en").with_suffix(".docx").exists()
     assert mts.letter_problems("en") == []

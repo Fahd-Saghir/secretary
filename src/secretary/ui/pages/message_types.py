@@ -5,9 +5,7 @@ import streamlit as st
 
 from secretary.services import documents
 from secretary.services import message_types as mts
-from secretary.ui.common import db, flash, show_flash
-
-INVOICE_PLACEHOLDERS = [("amount", "Invoice amount"), ("due_date", "Due date")]
+from secretary.ui.common import db, flash, show_flash, show_variable_reference
 
 st.title("Message types")
 st.caption(
@@ -102,16 +100,6 @@ with db() as session:
                         key=f"body_{template.id}",
                     ),
                 )
-        with st.expander("Placeholders you can use in the subject and text"):
-            rows = mts.PLACEHOLDERS + (
-                INVOICE_PLACEHOLDERS if mt.tracked_as_invoice else []
-            )
-            st.markdown(
-                "\n".join(
-                    ["| Write this | It becomes |", "|---|---|"]
-                    + [f"| `{{{{ {key} }}}}` | {meaning} |" for key, meaning in rows]
-                )
-            )
         with st.expander("More options"):
             d_cc = st.text_input(
                 "Always copy these addresses (comma separated)",
@@ -134,6 +122,9 @@ with db() as session:
                 st.rerun()
             except ValueError as e:
                 _fail(session, e)
+
+    with st.expander("Variables you can use in the subject and text"):
+        show_variable_reference(session, "mt_vars")
 
     # ---- test render -------------------------------------------------------------
     st.subheader("Try it")

@@ -293,3 +293,27 @@ class Setting(Base):
 
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
+
+
+class LetterStyle(Base):
+    """How letters of one language look. A NULL page or text value means "use the
+    letter template's own"; whether there is a stamp image is decided by its file."""
+
+    __tablename__ = "letter_style"
+
+    language: Mapped[str] = mapped_column(String(10), primary_key=True)
+    paper: Mapped[str | None] = mapped_column(String(10), default=None)
+    margin_top_mm: Mapped[float | None] = mapped_column(default=None)
+    margin_bottom_mm: Mapped[float | None] = mapped_column(default=None)
+    margin_left_mm: Mapped[float | None] = mapped_column(default=None)
+    margin_right_mm: Mapped[float | None] = mapped_column(default=None)
+    font: Mapped[str | None] = mapped_column(String(50), default=None)
+    font_size_pt: Mapped[float | None] = mapped_column(default=None)
+    line_spacing: Mapped[float | None] = mapped_column(default=None)
+    stamp_position: Mapped[str] = mapped_column(
+        String(20), default="bottom-right", server_default="bottom-right"
+    )
+    stamp_x_mm: Mapped[float] = mapped_column(default=0.0, server_default="0")
+    stamp_y_mm: Mapped[float] = mapped_column(default=0.0, server_default="0")
+    stamp_width_mm: Mapped[float] = mapped_column(default=40.0, server_default="40")
+    stamp_rotation: Mapped[float] = mapped_column(default=0.0, server_default="0")

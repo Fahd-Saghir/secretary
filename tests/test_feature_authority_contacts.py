@@ -21,6 +21,7 @@ from secretary.services import (
     sending,
     smtp,
     transfer,
+    variables,
 )
 from secretary.services import message_types as mts
 from secretary.services.settings import SmtpSettings, save_smtp
@@ -628,7 +629,7 @@ def test_r4_arabic_values_render(svc, session):
 
 def test_r4_field_list_is_shown_and_names_are_reserved(session):
     """The field list names the new fields; custom fields cannot reuse `authority`."""
-    names = {k for k, _ in mts.PLACEHOLDERS}
+    names = {v.name for v in variables.VARIABLES}
     assert {
         "authority.name",
         "authority.address",
@@ -638,7 +639,7 @@ def test_r4_field_list_is_shown_and_names_are_reserved(session):
         "contacts",
         "recipient",
     } <= names
-    assert all(desc for _, desc in mts.PLACEHOLDERS)
+    assert all(v.description for v in variables.VARIABLES)
     for key in ("authority", "recipient"):
         with pytest.raises(ValueError):
             custom_fields.create_definition(
@@ -661,8 +662,8 @@ def test_r4_field_list_on_message_types_page_and_settings(env):
     assert "authority.address" in page and "recipient" in page
     at = AppTest.from_file(str(PAGES / "settings.py"), default_timeout=30).run()
     assert not at.exception
-    help_text = " ".join(c.value for c in at.caption)
-    assert "authority.name" in help_text and "contact.title" in help_text
+    table = " ".join(str(d.value) for d in at.dataframe)
+    assert "authority.name" in table and "contact.title" in table
 
 
 def test_r4_message_type_may_use_new_fields_check_template_accepts(svc, session):

@@ -16,7 +16,15 @@ from sqlalchemy.orm import Session
 
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import CustomFieldDef, Document
-from secretary.services import archive, backup, sending, word_copy
+from secretary.services import (
+    archive,
+    backup,
+    custom_fields,
+    documents,
+    sending,
+    variables,
+    word_copy,
+)
 from secretary.services.directory import contact_label
 
 
@@ -181,6 +189,29 @@ def word_bytes(source) -> bytes | None:
     except (ValueError, OSError):
         logging.getLogger(__name__).exception("Word copy failed for %s", source)
         return None
+
+
+def show_variable_reference(session: Session, key: str) -> None:
+    """The table of every variable, with a search box and an Excel download.
+    Not for use inside a form: the search and the download act at once."""
+    query = st.text_input("Search variables", key=f"{key}_search")
+    rows = variables.reference_rows(
+        [
+            (d.key, d.label, documents.sample_value(d))
+            for d in custom_fields.list_definitions(session, "project")
+        ]
+    )
+    shown = variables.search(rows, query)
+    if shown:
+        st.dataframe(shown, hide_index=True, width="stretch")
+    else:
+        st.info("No variable matches.")
+    st.download_button(
+        "Download as Excel",
+        variables.to_xlsx(rows),
+        "secretary-variables.xlsx",
+        key=f"{key}_xlsx",
+    )
 
 
 def show_document_details(doc: Document) -> None:

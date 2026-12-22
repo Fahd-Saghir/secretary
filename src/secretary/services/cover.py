@@ -8,7 +8,7 @@ from collections import defaultdict
 
 from secretary.db.models import Authority, Client, Contact, Project
 from secretary.db.session import data_dir
-from secretary.services import custom_fields, documents
+from secretary.services import documents, variables
 
 DEFAULTS = {
     "en": (
@@ -63,7 +63,8 @@ def save_cover_note(language: str, text: str) -> None:
     a misspelt part such as {{ contact.nam }}."""
     text = text.strip()
     if text:
-        unknown = documents.text_variables(text) - custom_fields.RESERVED_KEYS
+        allowed = variables.allowed_names("note", invoice=False)
+        unknown = documents.text_variables(text) - allowed
         if unknown:
             raise ValueError("Unknown placeholders: " + ", ".join(sorted(unknown)))
         context = _sample_context(language)

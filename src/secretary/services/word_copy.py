@@ -24,10 +24,11 @@ from pathlib import Path
 
 from docx import Document as new_document
 from docx import Document as open_document
+from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
-from docx.shared import Cm, Emu, Pt, RGBColor
+from docx.oxml import OxmlElement, parse_xml
+from docx.oxml.ns import nsdecls, qn
+from docx.shared import Cm, Emu, Mm, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from lxml import etree
 from lxml import html as lxml_html
@@ -66,6 +67,20 @@ _TBLPR = ("w:tblStyle", "w:tblpPr", "w:tblOverlap", "w:bidiVisual",
 
 def is_html(path: Path | str) -> bool:
     return Path(path).suffix.lower() in HTML_SUFFIXES
+
+
+STAMP_ID = "secretary-stamp"
+
+
+def _picture_bytes(src: str) -> bytes | None:
+    """The bytes of a picture embedded as a data: address, else None."""
+    m = re.fullmatch(r"data:image/[\w.+-]+;base64,(.*)", src.strip(), re.DOTALL)
+    if not m:
+        return None
+    try:
+        return base64.b64decode(re.sub(r"\s+", "", m.group(1)), validate=True)
+    except (binascii.Error, ValueError):
+        return None
 
 
 def make_word_copy(source: Path | str, out_path: Path | str) -> Path:
@@ -217,16 +232,69 @@ def _parse_rules(css: str) -> list[_Rule]:
 # ---- the document -------------------------------------------------------------
 
 
+_PAPER_MM = {"a4": (210.0, 297.0), "letter": (215.9, 279.4)}
+_SIDES = ("top", "right", "bottom", "left")
+_PT_PER_MM = 72 / 25.4
+
+
+def _paper_size(value: str) -> tuple[float, float] | None:
+    """The CSS `size` value (A4, letter, or two lengths) as (width, height) mm."""
+    words = value.lower().split()
+    landscape = "landscape" in words
+    words = [w for w in words if w not in ("landscape", "portrait")]
+    if len(words) == 1 and words[0] in _PAPER_MM:
+        size = _PAPER_MM[words[0]]
+    elif len(words) == 2 and all(_length(w) for w in words):
+        size = (_length(words[0]) / _PT_PER_MM, _length(words[1]) / _PT_PER_MM)
+    else:
+        return None
+    return (size[1], size[0]) if landscape else size
+
+
+def page_box(page_css: str) -> tuple[tuple[float, float] | None, dict[str, float]]:
+    """What `@page` text declares: the paper size in mm (None when not given) and
+    the margins it gives, by side, in points. Later declarations win."""
+    declared = re.sub(r"@[\w-]+\s*\{[^{}]*\}", "", page_css)  # not the margin boxes
+    size, margins = None, {}
+    for name, value in re.findall(
+        r"(?<![\w-])(size|margin(?:-top|-right|-bottom|-left)?)\s*:\s*([^;}]+)",
+        declared,
+    ):
+        value = value.split("!")[0].strip()
+        if name == "size":
+            size = _paper_size(value) or size
+        elif name == "margin":
+            margins.update(zip(_SIDES, _box(value, _DEFAULT_PT), strict=True))
+        elif (length := _length(value)) is not None:
+            margins[name.removeprefix("margin-")] = length
+    return size, margins
+
+
+def html_page_box(source: str) -> tuple[tuple[float, float] | None, dict[str, float]]:
+    """`page_box` of the `<style>` text of an HTML letter."""
+    try:
+        root = lxml_html.document_fromstring(source)
+    except (etree.ParserError, ValueError):
+        return None, {}
+    return page_box(_strip_at_rules(" ".join(root.xpath("//style/text()")))[0])
+
+
 @dataclass
 class _Page:
+    size_mm: tuple[float, float] = (210.0, 297.0)
     margins_pt: tuple[float, float, float, float] = (56.0, 56.0, 68.0, 56.0)
     footer: str = ""
 
 
 def _page_settings(page_css: str) -> _Page:
     page = _Page()
-    if m := re.search(r"margin\s*:\s*([^;}]+)", page_css):
-        page.margins_pt = _box(m.group(1), _DEFAULT_PT)
+    size, margins = page_box(page_css)
+    if size:
+        page.size_mm = size
+    page.margins_pt = tuple(
+        margins.get(side, old)
+        for side, old in zip(_SIDES, page.margins_pt, strict=True)
+    )
     if m := re.search(
         r"@bottom-center\s*\{[^}]*?content\s*:\s*([\"'])(.*?)\1", page_css, re.DOTALL
     ):
@@ -263,6 +331,7 @@ class _Converter:
         self.page = _page_settings(page_css)
         self.rules = _parse_rules(other)
         self._cache: dict[int, _Style] = {}
+        self.stamp = None  # the <img id="secretary-stamp"> of a stamped letter
         body = root.find("body")
         self.body = body if body is not None else root
         self.doc = new_document()
@@ -307,7 +376,7 @@ class _Converter:
     # -- set-up --
     def _set_up_document(self) -> None:
         section = self.doc.sections[0]
-        section.page_width, section.page_height = Cm(21), Cm(29.7)
+        section.page_width, section.page_height = (Mm(v) for v in self.page.size_mm)
         top, right, bottom, left = self.page.margins_pt
         section.top_margin, section.bottom_margin = Pt(top), Pt(bottom)
         section.left_margin, section.right_margin = Pt(left), Pt(right)
@@ -342,6 +411,8 @@ class _Converter:
             _insert(rpr, fonts, _RPR)
         for attribute in ("w:ascii", "w:hAnsi", "w:cs", "w:eastAsia"):
             fonts.set(qn(attribute), name)
+        for theme in ("w:asciiTheme", "w:hAnsiTheme", "w:cstheme", "w:eastAsiaTheme"):
+            fonts.attrib.pop(qn(theme), None)  # a theme font would win over the name
 
     def _footer(self, section, base: _Style) -> None:
         paragraph = section.footer.paragraphs[0]
@@ -354,7 +425,18 @@ class _Converter:
         builder = _Builder(self, self.doc, self.text_width)
         builder.visit(self.body)
         builder.finish()
+        if self.stamp is not None:
+            self._add_stamp(self.stamp)
         self.doc.save(str(out_path))
+
+    def _add_stamp(self, el) -> None:
+        """Float the letter's app stamp over page 1, where the HTML puts it."""
+        blob = _picture_bytes(el.get("src") or "")
+        if blob is None:
+            return
+        x, y, w, h = (float(el.get(f"data-{n}-mm", 0)) for n in ("x", "y", "w", "h"))
+        first = (self.doc.paragraphs or [self.doc.add_paragraph()])[0]
+        add_floating_picture(first, blob, x, y, w, h)
 
 
 class _Builder:
@@ -470,14 +552,9 @@ class _Builder:
         self.line_start = True
 
     def image(self, el) -> None:
-        src = (el.get("src") or "").strip()
-        m = re.fullmatch(r"data:image/[\w.+-]+;base64,(.*)", src, re.DOTALL)
-        if not m:
+        blob = _picture_bytes(el.get("src") or "")
+        if blob is None:
             return  # only pictures inside the file: never fetch from the network
-        try:
-            blob = base64.b64decode(re.sub(r"\s+", "", m.group(1)), validate=True)
-        except (binascii.Error, ValueError):
-            return
         style = self.c.style(el)
         if self.paragraph is None:
             self._new_paragraph(self._block_style(el))
@@ -564,7 +641,10 @@ class _Builder:
             self.line_break(el)
             return
         if tag == "img":
-            self.image(el)
+            if el.get("id") == STAMP_ID:
+                self.c.stamp = el  # placed on the page once the text is built
+            else:
+                self.image(el)
             return
         if tag == "table":
             rows = [
@@ -650,24 +730,48 @@ def _paragraphs_everywhere(document):
         yield Paragraph(paragraph, document._body)
 
 
-def fill_rich_body(docx_path: Path | str, html: str, plain: str) -> None:
+def fill_rich_body(
+    docx_path: Path | str,
+    html: str,
+    plain: str,
+    font: str | None = None,
+    size_pt: float | None = None,
+    line_spacing: float | None = None,
+) -> None:
     """Put the formatted letter text where BODY_MARKER stands in a filled-in
     Word letter. The new paragraphs take the font size, font and alignment of
     the paragraph that held the placeholder. If the placeholder shares its
-    paragraph with other text, only `plain` (no formatting) is put in."""
+    paragraph with other text, only `plain` (no formatting) is put in and the
+    paragraph keeps its own look. `font`, `size_pt` and `line_spacing`, when
+    given, first restyle a paragraph that holds only the placeholder, so the
+    letter text (and only it) gets them."""
     document = open_document(str(docx_path))
     for paragraph in list(_paragraphs_everywhere(document)):
         if BODY_MARKER not in paragraph.text:
             continue
         if paragraph.text.strip() == BODY_MARKER:
-            _replace_with_blocks(paragraph, html)
+            _restyle_paragraph(paragraph, font, size_pt, line_spacing)
+            _replace_with_blocks(paragraph, html, line_spacing)
         else:
             for run in paragraph.runs:
                 run.text = run.text.replace(BODY_MARKER, plain)
     document.save(str(docx_path))
 
 
-def _replace_with_blocks(paragraph, html: str) -> None:
+def _restyle_paragraph(paragraph, font, size_pt, line_spacing) -> None:
+    for run in paragraph.runs:
+        if font:
+            _Converter._font_name(run._r.get_or_add_rPr(), font)
+        if size_pt:
+            run.font.size = Pt(size_pt)
+            size = OxmlElement("w:szCs")
+            size.set(qn("w:val"), str(round(size_pt * 2)))
+            _insert(run._r.get_or_add_rPr(), size, _RPR)
+    if line_spacing:
+        paragraph.paragraph_format.line_spacing = line_spacing
+
+
+def _replace_with_blocks(paragraph, html: str, line_spacing: float | None) -> None:
     p_pr = paragraph._p.pPr
     rtl = p_pr is not None and p_pr.find(qn("w:bidi")) is not None
     run = paragraph.runs[0] if paragraph.runs else None
@@ -676,6 +780,8 @@ def _replace_with_blocks(paragraph, html: str) -> None:
     css = f"font-size:{size.pt if size else _DEFAULT_PT:g}pt"
     if name:
         css += f";font-family:'{name}'"
+    if line_spacing:
+        css += f";line-height:{line_spacing:g}"
     wrapper = (
         f'<html><body dir="{"rtl" if rtl else "ltr"}" style="{css}"><div>{html}</div>'
         "</body></html>"
@@ -701,3 +807,49 @@ def _inherit_paragraph_settings(block, template_p_pr) -> None:
         found = template_p_pr.find(qn(tag))
         if found is not None and target.find(qn(tag)) is None:
             _insert(target, copy.deepcopy(found), _PPR)
+
+
+# ---- page and floating picture in a Word file ---------------------------------
+
+
+def set_page(
+    document, size_mm: tuple[float, float] | None, margins_mm: dict[str, float]
+) -> None:
+    """Paper size (width, height) and the margins that are given (top, bottom,
+    left, right), for every section. Header and footer distances stay."""
+    for section in document.sections:
+        if size_mm:
+            width, height = size_mm
+            section.page_width, section.page_height = Mm(width), Mm(height)
+            section.orientation = (
+                WD_ORIENT.LANDSCAPE if width > height else WD_ORIENT.PORTRAIT
+            )
+        for side, value in margins_mm.items():
+            setattr(section, f"{side}_margin", Mm(value))
+
+
+def add_floating_picture(
+    paragraph, png: bytes, x_mm: float, y_mm: float, w_mm: float, h_mm: float
+) -> None:
+    """A picture placed from the page's top-left corner, on top of the text,
+    that does not move any text. It is anchored in `paragraph`."""
+    run = paragraph.add_run()
+    inline = run.add_picture(io.BytesIO(png), Mm(w_mm), Mm(h_mm))._inline
+    anchor = parse_xml(
+        f'<wp:anchor {nsdecls("wp")} distT="0" distB="0" distL="0" distR="0" '
+        'simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" '
+        'layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="page"><wp:posOffset>{int(Mm(x_mm))}</wp:posOffset>'
+        "</wp:positionH>"
+        f'<wp:positionV relativeFrom="page"><wp:posOffset>{int(Mm(y_mm))}</wp:posOffset>'
+        "</wp:positionV></wp:anchor>"
+    )
+    anchor.append(inline.extent)
+    effect = OxmlElement("wp:effectExtent")
+    for side in ("l", "t", "r", "b"):
+        effect.set(side, "0")
+    anchor.append(effect)
+    anchor.append(OxmlElement("wp:wrapNone"))
+    for child in list(inline):  # the picture's name and graphic
+        anchor.append(child)
+    inline.getparent().replace(inline, anchor)

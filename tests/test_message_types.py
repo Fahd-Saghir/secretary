@@ -4,7 +4,7 @@ import pytest
 from conftest import SAMPLES, install_letters
 from docx import Document
 
-from secretary.services import directory, documents
+from secretary.services import directory, documents, variables
 from secretary.services import message_types as mts
 
 
@@ -145,17 +145,18 @@ def test_letter_path_is_per_language(session):
 
 
 def test_store_letter_template_valid(session):
-    used = mts.store_letter_template("en", (SAMPLES / "letter_en.docx").read_bytes())
+    mts.store_letter_template("en", (SAMPLES / "letter_en.docx").read_bytes())
+    used = mts.letter_report("en").used
     assert {"ref", "recipient", "project", "subject", "body"} <= used
     assert mts.letter_path("en").exists()
     assert mts.letter_problems("en") == []
 
 
 def test_store_letter_template_reports_unknown_placeholders(session):
-    used = mts.store_letter_template(
+    mts.store_letter_template(
         "en", _letter_bytes("{{ body }}", "{{ work_description }}")
     )
-    assert "work_description" in used
+    assert "work_description" in mts.letter_report("en").used
     assert mts.letter_path("en").exists()  # still saved; the caller warns
     problems = " ".join(mts.letter_problems("en"))
     assert "unknown placeholders" in problems and "work_description" in problems
@@ -263,7 +264,7 @@ def test_amount_and_due_date_only_allowed_on_invoice_types(session):
     # switching the type to an invoice makes the same text valid
     mts.update_message_type(session, plain, "Plain", "", True)
     assert mts.check_message_type(plain) == []
-    assert mts.allowed_placeholders(plain) >= mts.INVOICE_KEYS
+    assert mts.allowed_placeholders(plain) >= variables.INVOICE_NAMES
 
 
 def test_project_fields_are_not_bare_placeholders(session):
@@ -332,10 +333,10 @@ def test_a_custom_field_cannot_take_an_authority_name(session, key):
 def test_every_listed_placeholder_is_a_known_name():
     from secretary.services import custom_fields
 
-    names = {key.split(".")[0] for key, _ in mts.PLACEHOLDERS}
-    assert names <= custom_fields.RESERVED_KEYS
+    names = {v.name.split(".")[0] for v in variables.VARIABLES}
+    assert names - variables.INVOICE_NAMES <= custom_fields.RESERVED_KEYS
     assert {"authority.name", "authority.address", "contact.title", "recipient"} <= {
-        key for key, _ in mts.PLACEHOLDERS
+        v.name for v in variables.VARIABLES
     }
 
 
