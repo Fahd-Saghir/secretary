@@ -146,7 +146,7 @@ def test_letter_path_is_per_language(session):
 
 def test_store_letter_template_valid(session):
     used = mts.store_letter_template("en", (SAMPLES / "letter_en.docx").read_bytes())
-    assert {"ref", "contact", "client", "subject", "body"} <= used
+    assert {"ref", "recipient", "project", "subject", "body"} <= used
     assert mts.letter_path("en").exists()
     assert mts.letter_problems("en") == []
 
@@ -291,9 +291,52 @@ def test_render_sample_english(session, tmp_path):
     assert result.body == "Dear Sam Carter"
     assert result.files.docx_path.exists()
     text = "\n".join(p.text for p in Document(str(result.files.docx_path)).paragraphs)
-    assert "Sample City" in text  # the sample client address
+    assert "Sample Authority" in text  # the sample recipient block
+    assert "Plan Drawer – Sam Carter" in text
     # PDF needs Word; either way the Word output must be available
     assert result.files.pdf_path is not None or result.files.pdf_error
+
+
+def test_authority_and_contact_fields_are_usable_in_texts(session, tmp_path):
+    mt = mts.create_message_type(session, "NOC", "en")
+    install_letters("en")
+    template = mt.templates[0]
+    mts.update_template_texts(
+        session,
+        template,
+        "{{ authority.name }}",
+        "{{ authority.address }} {{ contact.title }} {{ contact.name }} "
+        "{{ contact.email }} {{ contact.role }}\n{{ recipient }}",
+    )
+    assert mts.check_template(mt, template) == []
+    result = mts.render_sample(session, mt, template, tmp_path / "out")
+    assert result.subject == "Sample Authority"
+    assert result.body.startswith(
+        "PO Box 1\nSample City Plan Drawer Sam Carter sam@example.com Plan Drawer"
+    )
+    assert result.body.endswith(
+        "Plan Drawer – Sam Carter\nSample Authority\nPO Box 1\nSample City"
+    )
+
+
+@pytest.mark.parametrize("key", ["authority", "recipient"])
+def test_a_custom_field_cannot_take_an_authority_name(session, key):
+    from secretary.services import custom_fields
+
+    with pytest.raises(ValueError, match="filled in by the program"):
+        custom_fields.create_definition(
+            session, "message_type", "Name", "text", key=key
+        )
+
+
+def test_every_listed_placeholder_is_a_known_name():
+    from secretary.services import custom_fields
+
+    names = {key.split(".")[0] for key, _ in mts.PLACEHOLDERS}
+    assert names <= custom_fields.RESERVED_KEYS
+    assert {"authority.name", "authority.address", "contact.title", "recipient"} <= {
+        key for key, _ in mts.PLACEHOLDERS
+    }
 
 
 def test_render_sample_of_an_invoice_fills_amount_and_due_date(session, tmp_path):

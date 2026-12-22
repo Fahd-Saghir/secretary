@@ -147,16 +147,19 @@ if backup_folder:
 
 # ---- letter templates --------------------------------------------------------
 st.subheader("Letter templates")
+_LETTER_FIELDS = ", ".join(
+    f"`{{{{ {key} }}}}`" for key, _ in mts.PLACEHOLDERS if key != "contacts"
+)
 st.caption(
     "One Word (.docx) or HTML file per language holds the letterhead, stamp and "
     "layout shared by every message type. HTML needs no Word and is the one to use "
-    "on a server; keep images inside the file. Put these placeholders in it: `{{ ref }}`, "
-    "`{{ date_iso }}`, `{{ client.name }}`, `{{ client.address }}`, "
-    "`{{ contact.name }}`, `{{ contact.role }}`, `{{ project.name }}`, "
-    "`{{ subject }}` and `{{ body }}`. To let the Official / Unofficial choice hide "
-    "the stamp, wrap the stamp in `{% if official %} ... {% endif %}` (in a Word "
-    "file, put `{%p if official %}` and `{%p endif %}` each in a paragraph of its own "
-    "around the stamp)."
+    "on a server; keep images inside the file. Put these placeholders in it: "
+    + _LETTER_FIELDS
+    + ", `{{ date_iso }}`, `{{ subject }}` and `{{ body }}`. `{{ recipient }}` is "
+    "the easiest way to print who the letter is addressed to. To let the Official / "
+    "Unofficial choice hide the stamp, wrap the stamp in `{% if official %} ... "
+    "{% endif %}` (in a Word file, put `{%p if official %}` and `{%p endif %}` each "
+    "in a paragraph of its own around the stamp)."
 )
 for code, language in mts.LANGUAGES.items():
     path = mts.letter_path(code)
@@ -206,8 +209,9 @@ for code, language in mts.LANGUAGES.items():
 st.subheader("Email note")
 st.caption(
     "The email body is only this short note; the full letter is the attached PDF. "
-    "You can use `{{ contact.name }}`, `{{ ref }}`, `{{ project.name }}` and "
-    "`{{ client.name }}`. Leave empty to restore the default."
+    "You can use `{{ contact.title }}`, `{{ contact.name }}`, `{{ authority.name }}`, "
+    "`{{ ref }}`, `{{ project.name }}` and `{{ client.name }}`. Leave empty to "
+    "restore the default."
 )
 for code, language in mts.LANGUAGES.items():
     with st.form(f"cover_{code}", border=True):

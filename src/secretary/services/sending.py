@@ -21,9 +21,10 @@ from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from secretary.db.models import (
+    Authority,
     Client,
     Contact,
     Document,
@@ -43,7 +44,7 @@ from secretary.services import (
     smtp,
 )
 from secretary.services import message_types as mts
-from secretary.services.directory import valid_email
+from secretary.services.directory import contact_label, valid_email
 from secretary.services.settings import SmtpSettings, load_smtp
 
 
@@ -66,6 +67,9 @@ class Draft:
     client: Client | None = None  # optional: only fills the letter's client fields
     # True = email the PDF; False = only make the PDF, archive it and log it
     send_email: bool = True
+    # who the letter is addressed to; `contacts` must belong to this authority.
+    # A PDF-only letter may have neither.
+    authority: Authority | None = None
 
 
 @dataclass
@@ -85,15 +89,33 @@ def _template_for(draft: Draft) -> MessageTemplate:
     )
 
 
+def _check_recipients(draft: Draft) -> None:
+    authority = draft.authority
+    if authority is None:
+        if draft.contacts:
+            raise ValueError("Choose an authority first.")
+    elif authority.archived:
+        raise ValueError(f"The authority '{authority.name}' is archived.")
+    if draft.send_email and not draft.contacts:
+        raise ValueError("Choose at least one contact.")
+    for contact in draft.contacts:
+        label = contact_label(contact)
+        if contact.authority_id != authority.id:
+            raise ValueError(f"{label} is not a contact of {authority.name}.")
+        if contact.archived:
+            raise ValueError(f"{label} is archived.")
+        if draft.send_email and not contact.email:
+            raise ValueError(
+                f"{label} has no email address. Add one under Clients, projects "
+                "and authorities > Authorities, or remove this contact."
+            )
+
+
 def _validate(session: Session, draft: Draft) -> MessageTemplate:
     client, project, mt = draft.client, draft.project, draft.message_type
     if (client and client.archived) or project.archived or mt.archived:
         raise ValueError("The client, project and message type must all be active.")
-    if draft.send_email and not draft.contacts:
-        raise ValueError("Choose at least one contact.")
-    for contact in draft.contacts:
-        if contact.archived:
-            raise ValueError(f"{contact.name} is archived.")
+    _check_recipients(draft)
     for address in draft.cc if draft.send_email else []:
         if not valid_email(address):
             raise ValueError(f"CC: '{address}' is not a valid email address.")
@@ -123,6 +145,7 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
         params,
         draft.language,
         draft.official,
+        draft.authority,
     )
     # Project fields added after this project was created have no value yet.
     for definition in custom_fields.list_definitions(session, "project"):
@@ -169,6 +192,7 @@ def fingerprint(draft: Draft) -> str:
     """Identifies "the same message", so the screen can warn about a double send."""
     key = [
         draft.client.id if draft.client else None,
+        draft.authority.id if draft.authority else None,
         draft.project.id,
         draft.message_type.id,
         draft.language,
@@ -200,22 +224,32 @@ class DuplicateSendError(ValueError):
 DUPLICATE_WINDOW = dt.timedelta(minutes=5)
 
 
+def _emails(draft: Draft) -> list[str]:
+    return list(dict.fromkeys(c.email for c in draft.contacts if c.email))
+
+
 def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
     same_client = (
         Document.client_id == draft.client.id
         if draft.client
         else Document.client_id.is_(None)
     )
+    same_authority = (
+        Document.authority_id == draft.authority.id
+        if draft.authority
+        else Document.authority_id.is_(None)
+    )
     recent = session.scalars(
         select(Document).where(
             same_client,
+            same_authority,
             Document.project_id == draft.project.id,
             Document.message_type_id == draft.message_type.id,
             Document.status != "failed",
             Document.created_at > _now() - DUPLICATE_WINDOW,
         )
     )
-    to = sorted(c.email for c in draft.contacts)
+    to = sorted(_emails(draft))
     for doc in recent:
         if (
             sorted(doc.to_addresses) == to
@@ -271,13 +305,15 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         message_type_id=draft.message_type.id,
         client_id=draft.client.id if draft.client else None,
         project_id=draft.project.id,
+        authority_id=draft.authority.id if draft.authority else None,
+        contacts=list(draft.contacts),
         language=draft.language,
         doc_date=draft.date,
         params=rendered.params,
         subject=rendered.subject,
         body=rendered.body,
         body_html=rendered.body_html or None,
-        to_addresses=[c.email for c in draft.contacts],
+        to_addresses=_emails(draft),
         cc_addresses=list(draft.cc) if draft.send_email else [],
         bcc_address=settings.bcc_address if settings else "",
         official=draft.official,
@@ -365,6 +401,8 @@ def recent_documents(
             joinedload(Document.message_type),
             joinedload(Document.client),
             joinedload(Document.project),
+            joinedload(Document.authority),
+            selectinload(Document.contacts),
         )
         .order_by(Document.created_at.desc(), Document.id.desc())
         .limit(limit)

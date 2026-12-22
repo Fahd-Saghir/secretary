@@ -232,7 +232,7 @@ def test_upgrade_0007_makes_links_optional_and_keeps_everything(tmp_path):
         )
         conn.execute(text("INSERT INTO project_ref_sequence VALUES (2, 1)"))
     with engine.begin() as conn:
-        command.upgrade(alembic_config(conn), "head")
+        command.upgrade(alembic_config(conn), "0008")  # its link tables go in 0009
 
     with engine.connect() as conn:
         names = [
@@ -276,4 +276,139 @@ def test_upgrade_0007_makes_links_optional_and_keeps_everything(tmp_path):
                 "'', '', '2026-01-01')"
             )
         )
+    engine.dispose()
+
+
+def _insert(conn, sql: str) -> None:
+    conn.execute(text(sql))
+
+
+def _old_database(engine) -> None:
+    """A database at 0008 with two same-named contacts, links and a letter."""
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0008")
+        _insert(
+            conn,
+            "INSERT INTO client (id, name, abbreviation, notes, address, archived, "
+            "created_at) VALUES (1, 'Acme', '', '', '', 0, '2026-01-01')",
+        )
+        _insert(
+            conn,
+            "INSERT INTO project (id, name, code, notes, status, custom_values, "
+            "archived, created_at) VALUES (1, 'Tower', 'R1', '', 'active', '{}', 0, "
+            "'2026-01-01')",
+        )
+        for cid, email, role, archived in (
+            (1, "sam@example.com", "Engineer", 0),
+            (2, "other@example.com", " ", 1),
+        ):
+            _insert(
+                conn,
+                "INSERT INTO contact (id, name, email, role, language, archived, "
+                f"created_at) VALUES ({cid}, 'Sam Carter', '{email}', '{role}', "
+                f"'en', {archived}, '2026-01-01')",
+            )
+        _insert(conn, "INSERT INTO client_contact VALUES (1, 1)")
+        _insert(conn, "INSERT INTO project_contact VALUES (1, 1)")
+        _insert(
+            conn,
+            "INSERT INTO message_type (id, name, tracked_as_invoice, default_cc, "
+            "ref_format, ref_scope, archived, created_at) "
+            "VALUES (1, 'NOC', 0, '', '', 'continuous', 0, '2026-01-01')",
+        )
+        _insert(
+            conn,
+            "INSERT INTO document (id, ref, message_type_id, client_id, project_id, "
+            "language, doc_date, params, subject, body, to_addresses, cc_addresses, "
+            "bcc_address, official, status, error, docx_file, pdf_file, created_at) "
+            "VALUES (1, 'SRM/R1/001', 1, 1, 1, 'en', '2026-01-01', '{}', '', '', "
+            "'[\"Sam@Example.com\", \"gone@example.com\"]', '[]', '', 1, 'sent', "
+            "'', '', '', '2026-01-01')",
+        )
+
+
+def test_upgrade_0009_turns_contacts_into_authorities(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    _old_database(engine)
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT id, name, address, archived FROM authority ORDER BY id")
+        ).all()
+        assert [tuple(r) for r in rows] == [
+            (1, "Sam Carter", "", 0),
+            (2, "Sam Carter (2)", "", 1),
+        ]
+        contacts = conn.execute(
+            text(
+                "SELECT id, authority_id, name, title, email, archived "
+                "FROM contact ORDER BY id"
+            )
+        ).all()
+        assert [tuple(r) for r in contacts] == [
+            (1, 1, "Sam Carter", "Engineer", "sam@example.com", 0),
+            (2, 2, "Sam Carter", "Contact", "other@example.com", 1),
+        ]
+        links = {
+            name: conn.execute(text(f"SELECT * FROM {name}")).all()
+            for name in ("client_authority", "project_authority")
+        }
+        assert [tuple(r) for r in links["client_authority"]] == [(1, 1)]
+        assert [tuple(r) for r in links["project_authority"]] == [(1, 1)]
+        tables = {
+            r[0]
+            for r in conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table'")
+            )
+        }
+        assert not tables & {"client_contact", "project_contact"}
+        document = conn.execute(
+            text("SELECT authority_id, to_addresses FROM document")
+        ).one()
+        assert document[0] == 1
+        assert "gone@example.com" in document[1]  # the stored addresses stay as sent
+        assert conn.execute(text("SELECT * FROM document_contact")).all() == [(1, 1)]
+        assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+    engine.dispose()
+
+
+def test_upgrade_0009_cuts_a_long_name_to_fit_the_suffix(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    long_name = "x" * 200
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0008")
+        for cid in (1, 2):
+            _insert(
+                conn,
+                "INSERT INTO contact (id, name, email, role, language, archived, "
+                f"created_at) VALUES ({cid}, '{long_name}', 'a{cid}@x.com', '', '', "
+                "0, '2026-01-01')",
+            )
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+    with engine.connect() as conn:
+        names = [
+            r[0] for r in conn.execute(text("SELECT name FROM authority ORDER BY id"))
+        ]
+    assert names == [long_name, "x" * 196 + " (2)"]
+    engine.dispose()
+
+
+def test_upgrade_0009_on_an_empty_database(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0008")
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "head")
+    with engine.connect() as conn:
+        tables = {
+            r[0]
+            for r in conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table'")
+            )
+        }
+        assert {"authority", "document_contact", "client_authority"} <= tables
+        assert conn.execute(text("SELECT count(*) FROM authority")).scalar() == 0
     engine.dispose()

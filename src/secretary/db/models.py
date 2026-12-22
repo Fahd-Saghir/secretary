@@ -25,24 +25,31 @@ class Base(DeclarativeBase):
     pass
 
 
-# Clients, projects and contacts are independent records; these tables hold the
-# optional links between them (any can be linked to any number of the others).
+# Clients, projects and authorities are independent records; these tables hold
+# the optional links between them (any can be linked to any number of the others).
 client_project = Table(
     "client_project",
     Base.metadata,
     Column("client_id", ForeignKey("client.id"), primary_key=True),
     Column("project_id", ForeignKey("project.id"), primary_key=True),
 )
-client_contact = Table(
-    "client_contact",
+client_authority = Table(
+    "client_authority",
     Base.metadata,
     Column("client_id", ForeignKey("client.id"), primary_key=True),
-    Column("contact_id", ForeignKey("contact.id"), primary_key=True),
+    Column("authority_id", ForeignKey("authority.id"), primary_key=True),
 )
-project_contact = Table(
-    "project_contact",
+project_authority = Table(
+    "project_authority",
     Base.metadata,
     Column("project_id", ForeignKey("project.id"), primary_key=True),
+    Column("authority_id", ForeignKey("authority.id"), primary_key=True),
+)
+# Which contacts a letter was addressed to.
+document_contact = Table(
+    "document_contact",
+    Base.metadata,
+    Column("document_id", ForeignKey("document.id"), primary_key=True),
     Column("contact_id", ForeignKey("contact.id"), primary_key=True),
 )
 
@@ -59,31 +66,55 @@ class Client(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    contacts: Mapped[list[Contact]] = relationship(
-        secondary=client_contact, back_populates="clients"
+    authorities: Mapped[list[Authority]] = relationship(
+        secondary=client_authority, back_populates="clients"
     )
     projects: Mapped[list[Project]] = relationship(
         secondary=client_project, back_populates="clients"
     )
 
 
-class Contact(Base):
-    __tablename__ = "contact"
+class Authority(Base):
+    """An organisation letters are written to; its contacts are the people
+    (or roles) inside it."""
+
+    __tablename__ = "authority"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(200))
-    email: Mapped[str] = mapped_column(String(320), unique=True)
-    role: Mapped[str] = mapped_column(String(200), default="")
-    language: Mapped[str] = mapped_column(String(10), default="")
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    # Lines printed under the authority's name in a letter.
+    address: Mapped[str] = mapped_column(Text, default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
     clients: Mapped[list[Client]] = relationship(
-        secondary=client_contact, back_populates="contacts"
+        secondary=client_authority, back_populates="authorities"
     )
     projects: Mapped[list[Project]] = relationship(
-        secondary=project_contact, back_populates="contacts"
+        secondary=project_authority, back_populates="authorities"
     )
+    contacts: Mapped[list[Contact]] = relationship(
+        back_populates="authority",
+        cascade="all, delete-orphan",
+        order_by="Contact.id",
+    )
+
+
+class Contact(Base):
+    """A role (and optionally a person) inside an authority. Only the title is
+    required; the email is needed only to send a letter by email."""
+
+    __tablename__ = "contact"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    authority_id: Mapped[int] = mapped_column(ForeignKey("authority.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    title: Mapped[str] = mapped_column(String(200))
+    email: Mapped[str] = mapped_column(String(320), default="")
+    archived: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(default=_now)
+
+    authority: Mapped[Authority] = relationship(back_populates="contacts")
 
 
 class Project(Base):
@@ -101,8 +132,8 @@ class Project(Base):
     clients: Mapped[list[Client]] = relationship(
         secondary=client_project, back_populates="projects"
     )
-    contacts: Mapped[list[Contact]] = relationship(
-        secondary=project_contact, back_populates="projects"
+    authorities: Mapped[list[Authority]] = relationship(
+        secondary=project_authority, back_populates="projects"
     )
 
 
@@ -197,6 +228,7 @@ class Document(Base):
         Index("ix_document_client", "client_id", "created_at"),
         Index("ix_document_project", "project_id", "created_at"),
         Index("ix_document_created", "created_at"),
+        Index("ix_document_authority", "authority_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -205,6 +237,10 @@ class Document(Base):
     # A letter may be sent without a client (only the project is required).
     client_id: Mapped[int | None] = mapped_column(ForeignKey("client.id"))
     project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
+    # The authority the letter was addressed to; a PDF-only letter may have none.
+    authority_id: Mapped[int | None] = mapped_column(
+        ForeignKey("authority.id"), default=None
+    )
     language: Mapped[str] = mapped_column(String(10))
     doc_date: Mapped[dt.date]
     params: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -229,6 +265,10 @@ class Document(Base):
     message_type: Mapped[MessageType] = relationship()
     client: Mapped[Client | None] = relationship()
     project: Mapped[Project] = relationship()
+    authority: Mapped[Authority | None] = relationship()
+    contacts: Mapped[list[Contact]] = relationship(
+        secondary=document_contact, order_by="Contact.id"
+    )
 
 
 class Invoice(Base):

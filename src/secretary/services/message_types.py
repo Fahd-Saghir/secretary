@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from secretary.db.models import (
+    Authority,
     Client,
     Contact,
     MessageTemplate,
@@ -31,6 +32,26 @@ NAME_MAX = 200
 MAX_TEMPLATE_BYTES = 10 * 1024 * 1024
 # Inputs that only invoice-type messages have; usable in their subject and text.
 INVOICE_KEYS = frozenset({"amount", "due_date"})
+# What a subject, text or letter template can use, with a short description.
+PLACEHOLDERS = [
+    ("ref", "Reference number"),
+    ("date", "Date as 04/12/2026"),
+    ("date_long", "Date as 4 December 2026"),
+    ("client.name", "Client name"),
+    ("client.address", "Client address (several lines)"),
+    ("project.name", "Project name"),
+    ("project.code", "Project code"),
+    ("authority.name", "Authority name"),
+    ("authority.address", "Authority address (several lines)"),
+    ("contact.title", "First chosen contact's title"),
+    ("contact.name", "First chosen contact's name (may be empty)"),
+    ("contact.email", "First chosen contact's email (may be empty)"),
+    (
+        "contacts",
+        "All chosen contacts, e.g. `{% for c in contacts %}{{ c.title }}{% endfor %}`",
+    ),
+    ("recipient", "Ready-made recipient block: title – name, authority, address"),
+]
 
 
 def templates_root() -> Path:
@@ -285,13 +306,14 @@ def render_sample(
         Project(
             name="Sample Project", code="SP-01", notes="", custom_values=project_values
         ),
-        [Contact(name="Sam Carter", email="sam@example.com", role="Project Engineer")],
+        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
         dt.date.today(),
         "SAMPLE-0001",
         "",
         "",
         params,
         template.language,
+        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
     )
     context["subject"] = documents.render_subject(template.subject_template, context)
     context["body"] = documents.render_text(template.body_template, context)

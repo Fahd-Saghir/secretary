@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import CustomFieldDef, Document
 from secretary.services import archive, backup, sending, word_copy
+from secretary.services.directory import contact_label
 
 
 @st.cache_resource
@@ -76,6 +77,10 @@ def show_flash() -> None:
         st.toast(message, icon=":material/error:", duration="long")
 
 
+def _plural(kind: str) -> str:
+    return kind[:-1] + "ies" if kind.endswith("y") else kind + "s"
+
+
 def delete_selected(
     session: Session,
     records: list,
@@ -84,6 +89,7 @@ def delete_selected(
     *,
     key: str,
     name_of: Callable[[Any], str] = lambda r: r.name,
+    after_flash: Callable[[], None] | None = None,
 ) -> None:
     """Delete one or many records, after one "are you sure?" that lists them.
 
@@ -92,6 +98,7 @@ def delete_selected(
     `delete` must raise ValueError, before it changes anything, for a record that
     may not be deleted: that record is kept and reported, the others still go.
     The page is rerun after the deletion, with a message saying what happened.
+    `after_flash` runs just before that rerun (e.g. to keep a parent record open).
     """
     if not records:
         return
@@ -100,7 +107,7 @@ def delete_selected(
     label = (
         f"Delete {kind} {name_of(records[0])}"
         if count == 1
-        else f"Delete {count} selected {kind}s"
+        else f"Delete {count} selected {_plural(kind)}"
     )
     if st.button(label, icon=":material/delete:", key=f"{key}_ask"):
         st.session_state[key] = ids
@@ -128,12 +135,14 @@ def delete_selected(
         except ValueError as e:
             refused.append(str(e))
     session.commit()
-    noun = kind if deleted == 1 else f"{kind}s"
+    noun = kind if deleted == 1 else _plural(kind)
     done = f"Deleted {deleted} {noun}." if deleted else ""
     if refused:
         flash("error", " ".join([done, *refused]).strip())
     else:
         flash("success", done)
+    if after_flash:
+        after_flash()
     st.rerun()
 
 
@@ -185,6 +194,10 @@ def show_document_details(doc: Document) -> None:
     if doc.error:
         st.error(doc.error)
     st.write(f"**Subject:** {doc.subject}")
+    if doc.authority:
+        st.write(f"**Authority:** {doc.authority.name}")
+    if doc.contacts:
+        st.write("**Contacts:** " + ", ".join(map(contact_label, doc.contacts)))
     st.write(f"**To:** {', '.join(doc.to_addresses)}")
     if doc.cc_addresses:
         st.write(f"**CC:** {', '.join(doc.cc_addresses)}")

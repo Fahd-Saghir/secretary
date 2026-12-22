@@ -6,17 +6,17 @@ import datetime as dt
 import json
 from collections import defaultdict
 
-from secretary.db.models import Client, Contact, Project
+from secretary.db.models import Authority, Client, Contact, Project
 from secretary.db.session import data_dir
 from secretary.services import custom_fields, documents
 
 DEFAULTS = {
     "en": (
-        "Dear {{ contact.name }},\n\n"
+        "Dear {{ contact.name or contact.title }},\n\n"
         "Please find attached letter {{ ref }} regarding {{ project.name }}."
     ),
     "ar": (
-        "السيد / {{ contact.name }} المحترم،\n\n"
+        "السيد / {{ contact.name or contact.title }} المحترم،\n\n"
         "تحية طيبة وبعد،\n"
         "نرفق لكم الكتاب رقم {{ ref }} بخصوص المشروع {{ project.name }}.\n\n"
         "وتفضلوا بقبول فائق الاحترام والتقدير."
@@ -47,13 +47,14 @@ def _sample_context(language: str) -> dict:
     return documents.build_context(
         Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
         Project(name="Sample Project", code="SP-01", notes="", custom_values={}),
-        [Contact(name="Sam Carter", email="sam@example.com", role="Engineer")],
+        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
         dt.date.today(),
         "SRM/SP-01/001",
         "",
         "",
         {},
         language,
+        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
     )
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from secretary.db.models import Client, Contact, Project
+from secretary.db.models import Authority, Client, Contact, Project
 from secretary.services import documents
 from secretary.services.documents import RenderError
 
@@ -19,7 +19,8 @@ def _context(**overrides):
         notes="",
         custom_values={"po_number": "PO-9"},
     )
-    contacts = [Contact(name="Sam Carter", email="sam@a.com", role="Engineer")]
+    authority = Authority(name="SEWA", address="PO Box 1\nSharjah")
+    contacts = [Contact(title="Plan Drawer", name="Sam Carter", email="sam@a.com")]
     params = {}
     context = documents.build_context(
         client,
@@ -30,6 +31,7 @@ def _context(**overrides):
         "NOC for Marina Tower",
         "Please find the NOC attached.\nCabling and testing",
         params,
+        authority=authority,
     )
     context.update(overrides)
     return context
@@ -49,6 +51,53 @@ def test_context_dates_and_project_fields():
     assert ctx["contact"]["name"] == "Sam Carter"
 
 
+def test_context_has_the_authority_and_contact_fields():
+    ctx = _context()
+    assert ctx["authority"] == {"name": "SEWA", "address": "PO Box 1\nSharjah"}
+    assert ctx["contact"] == {
+        "name": "Sam Carter",
+        "title": "Plan Drawer",
+        "email": "sam@a.com",
+        "role": "Plan Drawer",  # the old name of title
+    }
+    assert ctx["contacts"] == [ctx["contact"]]
+    assert ctx["recipient"] == "Plan Drawer – Sam Carter\nSEWA\nPO Box 1\nSharjah"
+
+
+def test_context_with_two_contacts_uses_the_first_as_contact():
+    first = Contact(title="Chief", name="", email="")
+    second = Contact(title="Clerk", name="Ann", email="a@x.com")
+    ctx = documents.build_context(
+        None, Project(name="P", code="C", notes="", custom_values={}),
+        [first, second], dt.date(2026, 1, 1), "R", "", "", {},
+    )  # fmt: skip
+    assert ctx["contact"]["title"] == "Chief"
+    assert [c["title"] for c in ctx["contacts"]] == ["Chief", "Clerk"]
+    text = "{% for c in contacts %}{{ c.title }};{% endfor %}"
+    assert documents.render_text(text, ctx) == "Chief;Clerk;"
+
+
+def test_nothing_chosen_gives_empty_values_not_errors():
+    project = Project(name="P", code="C", notes="", custom_values={})
+    ctx = documents.build_context(
+        None, project, [], dt.date(2026, 1, 1), "R", "", "", {}
+    )
+    fields = "{{ authority.name }}{{ authority.address }}{{ contact.name }}"
+    fields += "{{ contact.title }}{{ contact.email }}{{ contact.role }}{{ recipient }}"
+    assert documents.render_text(fields, ctx) == ""
+
+
+def test_recipient_block_leaves_out_empty_parts():
+    drawer = Contact(title="Plan Drawer", name="", email="")
+    assert documents.recipient_block(Authority(name="SEWA", address=""), drawer) == (
+        "Plan Drawer\nSEWA"
+    )
+    assert documents.recipient_block(Authority(name="SEWA", address="x"), None) == (
+        "SEWA\nx"
+    )
+    assert documents.recipient_block(None, None) == ""
+
+
 def test_render_text_ok_and_strict():
     ctx = _context()
     assert documents.render_text("Hi {{ contact.name }} re {{ ref }}", ctx) == (
@@ -66,21 +115,21 @@ def test_render_english_docx(tmp_path):
     )
     text = _text(out)
     assert "Ref: NOC-0001" in text
-    assert "To: Sam Carter, Engineer" in text
+    assert "To: Plan Drawer – Sam Carter\nSEWA\nPO Box 1\nSharjah" in text
     assert "Please find the NOC attached." in text
     assert "Cabling and testing" in text
-    assert "Dubai, UAE" in text  # client address
     assert "{{" not in text
 
 
 def test_render_arabic_docx_keeps_arabic_and_rtl(tmp_path):
     ctx = _context(subject="إشعار عدم ممانعة", body="مرحبا بكم")
-    ctx["client"] = {"name": "شركة الخليج", "abbreviation": "GULF", "address": "دبي"}
+    ctx["authority"] = {"name": "هيئة الكهرباء", "address": "دبي"}
+    ctx["recipient"] = "المهندس\nهيئة الكهرباء\nدبي"
     out = documents.render_docx(SAMPLES / "letter_ar.docx", ctx, tmp_path / "o.docx")
     text = _text(out)
     assert "المرجع: NOC-0001" in text
     assert "إشعار عدم ممانعة" in text
-    assert "شركة الخليج" in text
+    assert "هيئة الكهرباء" in text
     assert "{{" not in text
     # paragraphs stay right-to-left after rendering
     assert all(
@@ -101,7 +150,7 @@ def test_missing_value_in_docx_is_a_clear_error(tmp_path):
 
 
 def test_docx_variables():
-    assert {"ref", "project", "client"} <= documents.docx_variables(
+    assert {"ref", "project", "recipient"} <= documents.docx_variables(
         SAMPLES / "letter_en.docx"
     )
 
@@ -124,7 +173,7 @@ def test_pdf_conversion_without_word_is_a_clear_error(tmp_path, monkeypatch):
 
 def test_special_characters_survive_in_word_output(tmp_path):
     ctx = _context()
-    ctx["client"]["name"] = 'Smith & Sons <Ltd> "x"'
+    ctx["recipient"] = 'Smith & Sons <Ltd> "x"'
     out = documents.render_docx(SAMPLES / "letter_en.docx", ctx, tmp_path / "o.docx")
     assert 'Smith & Sons <Ltd> "x"' in _text(out)
 

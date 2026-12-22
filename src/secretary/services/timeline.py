@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from secretary.db.models import Document, Invoice, Project
 from secretary.services import custom_fields
@@ -29,6 +29,8 @@ def list_documents(
         .options(
             joinedload(Document.message_type),
             joinedload(Document.project),
+            joinedload(Document.authority),
+            selectinload(Document.contacts),
         )
         .order_by(Document.doc_date.desc(), Document.id.desc())
         .limit(limit)
