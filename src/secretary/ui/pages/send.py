@@ -16,6 +16,7 @@ from secretary.services import (
     smtp,
 )
 from secretary.services import message_types as mts
+from secretary.services.directory import contact_label
 from secretary.ui.common import (
     WORD_MIME,
     db,
@@ -37,9 +38,18 @@ def _md(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()#+!|<>~$&-])", r"\\\1", text)
 
 
+def _clear_contacts() -> None:
+    """Contacts belong to one authority, so a new authority starts with none."""
+    st.session_state.pop("send_contacts", None)
+
+
 def _summary(draft, ref: str, rendered) -> list[tuple[str, str]]:
     rows = [
-        ("To", ", ".join(f"{c.name} <{c.email}>" for c in draft.contacts)),
+        ("Authority", draft.authority.name if draft.authority else ""),
+        (
+            "To",
+            "; ".join(f"{contact_label(c)} <{c.email}>" for c in draft.contacts),
+        ),
         ("CC", ", ".join(draft.cc) or "(none)"),
         ("Project", draft.project.name),
         ("Subject line", rendered.subject),
@@ -83,13 +93,12 @@ with db() as session:
                     key="download_last_word",
                 )
 
-    # a contact or project added with the box below is selected on the next run
-    # (it has to happen before the pickers are drawn)
-    if new_contact := st.session_state.pop("_new_contact", None):
-        st.session_state["send_contacts"] = [
-            *st.session_state.get("send_contacts", []),
-            new_contact,
-        ]
+    # an authority (with its contact) or project added with the box below is
+    # selected on the next run (it has to happen before the pickers are drawn)
+    if pending := st.session_state.pop("_new_authority", None):
+        authority_id, contact_id = pending
+        st.session_state["send_authority"] = authority_id
+        st.session_state["send_contacts"] = [contact_id] if contact_id else []
     if new_project := st.session_state.pop("_new_project", None):
         st.session_state["send_project"] = new_project
 
@@ -107,22 +116,39 @@ with db() as session:
     # ---- 2. date ---------------------------------------------------------------
     date = st.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
 
-    # ---- 3. contact (every contact: the client does not limit the choice) ------
-    contacts = directory.list_contacts(session)
-    contact_labels = {
-        c.id: c.name + (f" ({c.role})" if c.role else "") + f" - {c.email}"
-        for c in contacts
-    }
+    # ---- 3. authority, then its contacts (the client does not limit them) ------
+    authorities = directory.list_authorities(session)
+    authority = None
+    if authorities:
+        authority_names = {a.id: a.name for a in authorities}
+        if st.session_state.get("send_authority") not in authority_names:
+            st.session_state.pop("send_authority", None)
+        authority_id = st.selectbox(
+            "Authority",
+            list(authority_names),
+            index=None,
+            placeholder="Choose an authority",
+            format_func=authority_names.get,
+            key="send_authority",
+            on_change=_clear_contacts,
+        )
+        authority = next((a for a in authorities if a.id == authority_id), None)
+    else:
+        st.info("Add an authority first (with the box below).")
+    contacts = directory.list_contacts(session, authority) if authority else []
+    contact_labels = directory.contact_choices(contacts)
     st.session_state["send_contacts"] = [
         i for i in st.session_state.get("send_contacts", []) if i in contact_labels
     ]
     contact_ids = st.multiselect(
-        "Contact (to)" if send_email else "Contact (addressed to, optional)",
+        "Contacts (to)" if send_email else "Contacts (addressed to, optional)",
         list(contact_labels),
         format_func=contact_labels.get,
         key="send_contacts",
+        disabled=authority is None,
     )
-    chosen = [c for c in contacts if c.id in contact_ids]
+    by_id = {c.id: c for c in contacts}
+    chosen = [by_id[i] for i in contact_ids]  # in the order they were picked
 
     # ---- 4. project (every project) --------------------------------------------
     projects = directory.list_projects(session)
@@ -141,30 +167,38 @@ with db() as session:
     else:
         st.info("Add at least one project first (with the box below).")
 
-    # ---- add a contact or project without leaving this screen ------------------
-    with st.expander("Add a new contact or project"):
-        contact_tab, project_tab = st.tabs(["New contact", "New project"])
-        with contact_tab, st.form("quick_contact", clear_on_submit=True):
-            c_name = st.text_input("Name")
-            c_email = st.text_input("Email")
-            c_role = st.text_input("Role (optional)")
-            c_language = st.selectbox(
-                "Preferred language (optional)",
-                [""] + list(mts.LANGUAGES),
-                format_func=lambda k: mts.LANGUAGES.get(k, "(none)"),
-            )
-            if st.form_submit_button("Add contact"):
+    # ---- add an authority or project without leaving this screen ---------------
+    with st.expander("Add a new authority or project"):
+        authority_tab, project_tab = st.tabs(["New authority", "New project"])
+        with authority_tab, st.form("quick_authority", clear_on_submit=True):
+            a_name = st.text_input("Authority name")
+            a_address = st.text_area("Address (optional)")
+            c_title = st.text_input("Contact title (e.g. Plan Drawer)")
+            c_name = st.text_input("Contact name (optional)")
+            c_email = st.text_input("Contact email (optional)")
+            if st.form_submit_button("Add authority"):
                 try:
-                    new = directory.create_contact(
-                        session, None, c_name, c_email, c_role, c_language
+                    new_authority = directory.create_authority(
+                        session, a_name, a_address
                     )
+                    new_contact = None
+                    if any(v.strip() for v in (c_title, c_name, c_email)):
+                        new_contact = directory.create_contact(
+                            session, new_authority, c_title, c_name, c_email
+                        )
                     session.commit()
-                    st.session_state["_new_contact"] = new.id
-                    flash("success", f"Contact {new.name} added and selected.")
-                    st.rerun()
                 except ValueError as e:
                     session.rollback()
                     st.error(str(e))
+                else:
+                    st.session_state["_new_authority"] = (
+                        new_authority.id,
+                        new_contact.id if new_contact else None,
+                    )
+                    flash(
+                        "success", f"Authority {new_authority.name} added and selected."
+                    )
+                    st.rerun()
         with project_tab, st.form("quick_project", clear_on_submit=True):
             p_name = st.text_input("Project name")
             p_code = st.text_input("Project code (used in the reference number)")
@@ -210,17 +244,12 @@ with db() as session:
     # ---- the details that follow from those choices -----------------------------
     language = languages[0]
     if len(languages) > 1:
-        wanted = {c.language for c in chosen}
-        default_language = wanted.pop() if len(wanted) == 1 else ""
         language = st.radio(
             "Language",
             languages,
-            index=languages.index(default_language)
-            if default_language in languages
-            else 0,
             format_func=mts.LANGUAGES.get,
             horizontal=True,
-            key=f"send_lang_{mt.id}_{default_language}",
+            key=f"send_lang_{mt.id}",
         )
     official = st.radio(
         "Letter",
@@ -276,6 +305,7 @@ with db() as session:
         project=project,
         message_type=mt,
         language=language,
+        authority=authority,
         contacts=chosen,
         date=date,
         cc=cc,

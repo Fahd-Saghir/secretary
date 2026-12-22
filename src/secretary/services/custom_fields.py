@@ -22,8 +22,10 @@ RESERVED_KEYS = frozenset(
     {
         "client",
         "project",
+        "authority",
         "contact",
         "contacts",
+        "recipient",
         "date",
         "date_long",
         "date_iso",

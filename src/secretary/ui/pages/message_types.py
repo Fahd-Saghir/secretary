@@ -7,16 +7,6 @@ from secretary.services import documents
 from secretary.services import message_types as mts
 from secretary.ui.common import db, flash, show_flash
 
-PLACEHOLDERS = [
-    ("ref", "Reference number"),
-    ("date", "Date as 04/12/2026"),
-    ("date_long", "Date as 4 December 2026"),
-    ("client.name", "Client name"),
-    ("project.name", "Project name"),
-    ("project.code", "Project code"),
-    ("contact.name", "First contact's name"),
-    ("contact.role", "First contact's role"),
-]
 INVOICE_PLACEHOLDERS = [("amount", "Invoice amount"), ("due_date", "Due date")]
 
 st.title("Message types")
@@ -113,7 +103,7 @@ with db() as session:
                     ),
                 )
         with st.expander("Placeholders you can use in the subject and text"):
-            rows = PLACEHOLDERS + (
+            rows = mts.PLACEHOLDERS + (
                 INVOICE_PLACEHOLDERS if mt.tracked_as_invoice else []
             )
             st.markdown(

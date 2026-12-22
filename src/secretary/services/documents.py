@@ -15,8 +15,9 @@ from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError, meta
 from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup, escape
 
-from secretary.db.models import Client, Contact, CustomFieldDef, Project
+from secretary.db.models import Authority, Client, Contact, CustomFieldDef, Project
 from secretary.services import rich_text, word_copy
+from secretary.services.directory import contact_label
 
 
 class RenderError(ValueError):
@@ -32,9 +33,26 @@ HTML_SUFFIXES = (".html", ".htm")
 
 
 def _contact_dict(contact: Contact | None) -> dict:
+    """`role` is the old name of `title`; letters written with it still work."""
     if contact is None:
-        return {"name": "", "email": "", "role": ""}
-    return {"name": contact.name, "email": contact.email, "role": contact.role}
+        return {"name": "", "title": "", "email": "", "role": ""}
+    return {
+        "name": contact.name,
+        "title": contact.title,
+        "email": contact.email,
+        "role": contact.title,
+    }
+
+
+def recipient_block(authority: Authority | None, contact: Contact | None) -> str:
+    """The "To" lines of a letter: the contact, then the authority and its
+    address. Parts that are empty are left out."""
+    parts = [
+        contact_label(contact) if contact else "",
+        authority.name if authority else "",
+        authority.address if authority else "",
+    ]
+    return "\n".join(p for p in parts if p)
 
 
 ARABIC_MONTHS = (
@@ -71,6 +89,7 @@ def build_context(
     params: dict,
     language: str = "en",
     official: bool = True,
+    authority: Authority | None = None,
 ) -> dict:
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
@@ -87,8 +106,13 @@ def build_context(
             "code": project.code,
             "notes": project.notes,
         },
+        "authority": {
+            "name": authority.name if authority else "",
+            "address": authority.address if authority else "",
+        },
         "contact": _contact_dict(contacts[0] if contacts else None),
         "contacts": [_contact_dict(c) for c in contacts],
+        "recipient": recipient_block(authority, contacts[0] if contacts else None),
         "date": date.strftime("%d/%m/%Y"),
         "date_long": long_date(date, language),
         "date_iso": date.isoformat(),

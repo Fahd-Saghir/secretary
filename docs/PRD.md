@@ -30,10 +30,10 @@ Secretary is a local Windows tool that lets a subcontractor send recurring busin
 - Fully offline apart from sending mail. All data local.
 
 ## 6. Core concepts and data model
-**Client** (company) -> has many **Contacts** (name, email, role, optional language) and many **Projects**.
-**Project** (name, code, notes, status) belongs to one client.
+**Client** (company), **Project** (name, code, notes, status) and **Authority** are independent records that can optionally be linked to each other.
+**Authority** (name, address, optional links to clients and projects) -> has many **Contacts** (title required, name and email optional; no unique rule). Contacts have no language: the letter language comes from the message type.
 **Message type** (admin-defined, see 7.4).
-**Document** = one sent item: client, project, contact(s), message type, ref number, date, parameters used, language, file paths (.docx and PDF), send status.
+**Document** = one sent item: client, project, authority, contact(s), message type, ref number, date, parameters used, language, file paths (.docx and PDF), send status.
 **Invoice record** = created automatically for message types flagged "invoice": amount, issue date, due date, status (Sent / Paid / Overdue), paid date.
 **Ref counter**: per message type (scope rules TBD, see 9).
 **Send log**: timestamp, recipients, CC/BCC, subject, attachments, success or error message.
@@ -43,7 +43,7 @@ Storage: SQLite database plus an archive folder `Archive/<Client>/<Project>/<Yea
 ## 7. Features
 
 ### 7.1 Send flow (P0)
-1. Pick **client**, then **project**, then **contact(s)** (multi-select; CC optional).
+1. Pick the **authority**, then its **contact(s)** (multi-select; CC optional), then the **project** (the client is optional and only fills the letter). Email needs at least one contact and an email on every chosen contact; a PDF-only letter needs neither.
 2. Pick **message type**, then **language** (only if the type offers a second language).
 3. Fill the type's **parameters** (see 7.4). Date defaults to today with a date picker; ref number is auto-suggested.
 4. **Preview**: shows the rendered email (subject and body) and the generated PDF. Body is editable if the message type allows.
@@ -69,16 +69,17 @@ Defined through an admin screen (no code edits). Each message type has:
 - **One shared Word letter template per language** (letterhead, stamp, layout), uploaded once in Settings; every message type uses it.
 - Email subject and email body templates per language.
 - Subject and text are **fixed per message type** (per language); the text can be edited for a single letter on the Send screen.
-- **Standard parameters** (always present, not configurable): client (name, address), project, contact(s) (name, role), date, ref number, subject, body. The recipient block is filled automatically from client, project and contact. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
+- **Standard parameters** (always present, not configurable): client (name, address), project, authority (name, address), contact(s) (title, name, email; `contact` is the first chosen, `contacts` the list; `contact.role` is kept as an alias of the title), date, ref number, subject, body, and `recipient`, a ready-made block (the contact's title and name, then the authority's name and address) for the letter's "To" lines. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
 - **Ref number format**: configurable, **left empty for now** (see 9).
 - Flag: "tracked as invoice". Invoice types take an amount and optional due date at send time (available as `{{ amount }}` and `{{ due_date }}` in their subject and text); invoice records read their values from those.
 - Default CC and extra static attachments (optional).
 - No message types are shipped preconfigured: the admin creates all of them in-app.
 
-### 7.5 Clients, contacts, projects (P0, admin)
-- Add, edit, archive (not hard-delete) clients, contacts and projects.
-- Contacts are grouped under their client, selectable by name and role at send time.
-- Quick-add a contact or project from within the send flow.
+### 7.5 Clients, projects, authorities (P0, admin)
+- Add, edit, archive clients, projects and authorities; contacts are edited inside their authority. Anything used in a letter can only be archived, not deleted.
+- Contacts belong to an authority and are selectable by title (and name) at send time.
+- Quick-add an authority (with its first contact) or a project from within the send flow.
+- Excel import/export has Authorities and Authority contacts sheets.
 - **Custom project fields**: the admin defines extra fields for projects in-app (key, label, type: text, long text, number, date, dropdown, required flag, default), e.g. site, PO number, contract value. Values are entered per project and are available as placeholders in templates and email text (e.g. `{{project.po_number}}`) and shown on the project timeline header.
 
 ### 7.6 Reference numbers (P0 skeleton, format TBD)
@@ -89,7 +90,7 @@ Defined through an admin screen (no code edits). Each message type has:
 
 ### 7.7 Timeline (P0)
 - A **per-client timeline** and a **per-project timeline**: chronological list of all documents sent.
-- Columns: date, ref number, message type, project/contact, status (and amount for invoices).
+- Columns: date, ref number, message type, project, authority, contacts, to (the emails as sent), status (and amount for invoices).
 - **Sortable** by any column and **filterable** by type, date range and status.
 - Clicking an item opens the archived PDF and shows its send details.
 
@@ -127,7 +128,7 @@ Resolved:
 Still open: none beyond the deferred items above.
 
 ## 10. Suggested milestones
-1. **M1:** Data model, admin screens (clients, contacts, projects), settings, SMTP test.
+1. **M1:** Data model, admin screens (clients, authorities and contacts, projects), settings, SMTP test.
 2. **M2:** Message types and template rendering (.docx to PDF), including Arabic.
 3. **M3:** Send flow with preview, BCC, archive and log.
 4. **M4:** Ref number engine (once format is known), invoice tracking and dashboard.

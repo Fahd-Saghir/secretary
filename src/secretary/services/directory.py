@@ -1,4 +1,4 @@
-"""Clients, contacts and projects: create, edit, list, archive.
+"""Clients, projects, authorities and their contacts: create, edit, list, archive.
 
 Records that were ever sent to can only be archived; unused ones can be deleted.
 """
@@ -12,7 +12,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from secretary.db.models import Client, Contact, Document, Project
+from secretary.db.models import (
+    Authority,
+    Client,
+    Contact,
+    Document,
+    Project,
+    document_contact,
+)
 from secretary.services import custom_fields
 from secretary.services.refs import ABBREVIATION_RE
 
@@ -175,24 +182,25 @@ def list_clients(session: Session, include_archived: bool = False) -> list[Clien
 
 
 # ---- links ------------------------------------------------------------------
-# Clients, projects and contacts are independent. Each may optionally be linked
-# to any number of the other kinds.
+# Clients, projects and authorities are independent. Each may optionally be
+# linked to any number of the other kinds.
 
 
 def set_links(
-    record: Client | Project | Contact,
+    record: Client | Project | Authority,
     *,
     clients: list[Client] | None = None,
     projects: list[Project] | None = None,
-    contacts: list[Contact] | None = None,
+    authorities: list[Authority] | None = None,
 ) -> None:
     """Replace the links of one record. A list left as None is not changed.
-    A client has projects and contacts, a project has clients and contacts, a
-    contact has clients and projects; asking for anything else is a bug."""
+    A client has projects and authorities, a project has clients and
+    authorities, an authority has clients and projects; asking for anything
+    else is a bug."""
     for name, value in (
         ("clients", clients),
         ("projects", projects),
-        ("contacts", contacts),
+        ("authorities", authorities),
     ):
         if value is not None:
             setattr(record, name, list(value))
@@ -221,79 +229,106 @@ def link_projects_to_clients(
             project.clients = list(clients)
 
 
-# ---- contacts ---------------------------------------------------------------
+# ---- authorities and their contacts -----------------------------------------
 
 
-def _clash_contact(email: str) -> str:
-    return f"A contact with email {email} already exists (it may be archived)."
+def _authority_clash(name: str) -> str:
+    return f"An authority named '{name}' already exists (it may be archived)."
 
 
-def _check_contact(session: Session, email: str, exclude_id: int | None = None) -> str:
-    email = _required(email, "Email", 320).lower()
-    if not valid_email(email):
+def create_authority(session: Session, name: str, address: str = "") -> Authority:
+    name = _required(name, "Authority name")
+    if find_duplicate(session, Authority.name, name):
+        raise ValueError(_authority_clash(name))
+    authority = Authority(name=name, address=address.strip())
+    session.add(authority)
+    _flush(session, _authority_clash(name))
+    return authority
+
+
+def update_authority(
+    session: Session, authority: Authority, name: str, address: str
+) -> Authority:
+    name = _required(name, "Authority name")
+    if find_duplicate(session, Authority.name, name, exclude_id=authority.id):
+        raise ValueError(_authority_clash(name))
+    authority.name = name
+    authority.address = address.strip()
+    _flush(session, _authority_clash(name))
+    return authority
+
+
+def list_authorities(
+    session: Session, include_archived: bool = False
+) -> list[Authority]:
+    stmt = select(Authority).order_by(func.lower(Authority.name))
+    if not include_archived:
+        stmt = stmt.where(Authority.archived.is_(False))
+    return list(session.scalars(stmt))
+
+
+def _contact_email(email: str) -> str:
+    """Stripped and lower case; empty is fine (it is only needed to send)."""
+    email = _limited((email or "").strip().lower(), "Email", 320)
+    if email and not valid_email(email):
         raise ValueError(f"'{email}' is not a valid email address.")
-    stmt = select(Contact.id).where(func.lower(Contact.email) == email)
-    if exclude_id is not None:
-        stmt = stmt.where(Contact.id != exclude_id)
-    if session.scalar(stmt):
-        raise ValueError(_clash_contact(email))
     return email
 
 
 def create_contact(
     session: Session,
-    client: Client | None,
-    name: str,
-    email: str,
-    role: str = "",
-    language: str = "",
+    authority: Authority,
+    title: str,
+    name: str = "",
+    email: str = "",
 ) -> Contact:
-    """Add a contact. `client` is optional: when given, the contact is linked
-    to it (more links can be set with set_links)."""
-    name = _required(name, "Contact name")
-    email = _check_contact(session, email)
+    """Add a contact to an authority. Two contacts may look the same."""
     contact = Contact(
-        name=name,
-        email=email,
-        role=_limited(role, "Role", NAME_MAX),
-        language=language,
+        title=_required(title, "Title"),
+        name=_limited(name.strip(), "Name", NAME_MAX),
+        email=_contact_email(email),
     )
-    if client is not None:
-        contact.clients.append(client)
-    session.add(contact)
-    _flush(session, _clash_contact(email))
+    authority.contacts.append(contact)
+    session.flush()
     return contact
 
 
 def update_contact(
-    session: Session,
-    contact: Contact,
-    name: str,
-    email: str,
-    role: str,
-    language: str,
+    session: Session, contact: Contact, title: str, name: str, email: str
 ) -> Contact:
-    name = _required(name, "Contact name")
-    email = _check_contact(session, email, contact.id)
-    role = _limited(role, "Role", NAME_MAX)
-    contact.name = name
-    contact.email = email
-    contact.role = role
-    contact.language = language
-    _flush(session, _clash_contact(email))
+    title = _required(title, "Title")
+    name = _limited(name.strip(), "Name", NAME_MAX)
+    email = _contact_email(email)  # all checks pass before anything is changed
+    contact.title, contact.name, contact.email = title, name, email
+    session.flush()
     return contact
 
 
 def list_contacts(
-    session: Session, client: Client | None = None, include_archived: bool = False
+    session: Session, authority: Authority, include_archived: bool = False
 ) -> list[Contact]:
-    """All contacts, or only those linked to `client`."""
-    stmt = select(Contact).order_by(func.lower(Contact.name))
-    if client is not None:
-        stmt = stmt.where(Contact.clients.any(Client.id == client.id))
+    """The contacts of one authority, oldest first."""
+    stmt = (
+        select(Contact).where(Contact.authority_id == authority.id).order_by(Contact.id)
+    )
     if not include_archived:
         stmt = stmt.where(Contact.archived.is_(False))
     return list(session.scalars(stmt))
+
+
+def contact_label(contact: Contact) -> str:
+    """How a contact is shown everywhere: "Title – Name", or just the title."""
+    return f"{contact.title} – {contact.name}" if contact.name else contact.title
+
+
+def contact_choices(contacts: list[Contact]) -> dict[int, str]:
+    """Picker labels by contact id. Contacts that would look the same also show
+    their email (or "no email") so they can be told apart."""
+    labels = [contact_label(c) for c in contacts]
+    return {
+        c.id: label + (f" <{c.email or 'no email'}>" if labels.count(label) > 1 else "")
+        for c, label in zip(contacts, labels, strict=True)
+    }
 
 
 # ---- projects ---------------------------------------------------------------
@@ -375,44 +410,70 @@ def list_projects(
 # ---- deleting ---------------------------------------------------------------
 
 
-def sent_count(session: Session, record: Client | Project) -> int:
+_SENT_COLUMNS = {
+    Client: Document.client_id,
+    Project: Document.project_id,
+    Authority: Document.authority_id,
+}
+
+
+def sent_count(session: Session, record: Client | Project | Authority | Contact) -> int:
     """How many send attempts (including failed ones) mention this record."""
-    column = Document.client_id if isinstance(record, Client) else Document.project_id
-    return session.scalar(
-        select(func.count()).select_from(Document).where(column == record.id)
-    )
+    if isinstance(record, Contact):
+        stmt = select(func.count()).where(document_contact.c.contact_id == record.id)
+    else:
+        column = _SENT_COLUMNS[type(record)]
+        stmt = select(func.count()).select_from(Document).where(column == record.id)
+    return session.scalar(stmt)
 
 
-def _refuse_if_sent(session: Session, record: Client | Project, what: str) -> None:
+def _refuse_if_sent(
+    session: Session,
+    record: Client | Project | Authority | Contact,
+    what: str,
+    label: str,
+) -> None:
     count = sent_count(session, record)
     if count:
         raise ValueError(
-            f"{what} '{record.name}' has {count} letter(s) in the send log, so it "
+            f"{what} '{label}' has {count} letter(s) in the send log, so it "
             "cannot be deleted. Archive it instead to hide it."
         )
 
 
 def delete_contact(session: Session, contact: Contact) -> None:
-    """Always allowed: sent letters keep their own copy of the addresses."""
+    _refuse_if_sent(session, contact, "Contact", contact_label(contact))
     session.delete(contact)
     session.flush()
 
 
+def delete_authority(session: Session, authority: Authority) -> None:
+    """Deletes the authority with its contacts, but only if no letter was ever
+    addressed to it or to one of them."""
+    _refuse_if_sent(session, authority, "Authority", authority.name)
+    for contact in authority.contacts:
+        _refuse_if_sent(session, contact, "Contact", contact_label(contact))
+    session.delete(authority)
+    session.flush()
+
+
 def delete_project(session: Session, project: Project) -> None:
-    _refuse_if_sent(session, project, "Project")
+    _refuse_if_sent(session, project, "Project", project.name)
     session.delete(project)
     session.flush()
 
 
 def delete_client(session: Session, client: Client) -> None:
-    """Deletes the client (its contacts and projects stay, just unlinked), but
+    """Deletes the client (its authorities and projects stay, just unlinked), but
     only if nothing was ever sent to it."""
-    _refuse_if_sent(session, client, "Client")
+    _refuse_if_sent(session, client, "Client", client.name)
     session.delete(client)
     session.flush()
 
 
-def set_archived(session: Session, record: Client | Contact | Project, flag: bool):
+def set_archived(
+    session: Session, record: Client | Project | Authority | Contact, flag: bool
+):
     """Archive or restore: an archived record is hidden from pickers but kept."""
     record.archived = flag
     session.flush()

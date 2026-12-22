@@ -19,9 +19,7 @@ EN = {
     "lines": [
         "Ref: {{ ref }}",
         "Date: {{ date_long }}",
-        "To: {{ contact.name }}, {{ contact.role }}",
-        "{{ client.name }}",
-        "{{ client.address }}",
+        "To: {{ recipient }}",
         "Subject: {{ subject }}",
         "Project: {{ project.name }} ({{ project.code }})",
         "{{ body }}",
@@ -35,9 +33,7 @@ AR = {
     "lines": [
         "المرجع: {{ ref }}",
         "التاريخ: {{ date_long }}",
-        "إلى: {{ contact.name }}، {{ contact.role }}",
-        "{{ client.name }}",
-        "{{ client.address }}",
+        "إلى: {{ recipient }}",
         "الموضوع: {{ subject }}",
         "المشروع: {{ project.name }} ({{ project.code }})",
         "{{ body }}",

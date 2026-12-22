@@ -78,6 +78,8 @@ with db() as session:
                 "Ref": doc.ref,
                 "Type": doc.message_type.name,
                 "Project": doc.project.name,
+                "Authority": doc.authority.name if doc.authority else "",
+                "Contacts": ", ".join(map(directory.contact_label, doc.contacts)),
                 "To": ", ".join(doc.to_addresses),
                 "Status": sending.STATUS_LABELS.get(doc.status, doc.status),
                 "Invoice": invoice_text(invoice),

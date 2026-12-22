@@ -21,6 +21,23 @@ def test_save_render_and_restore_default():
     assert cover.get_cover_note("en") == cover.DEFAULTS["en"]
 
 
+def test_default_greeting_falls_back_to_the_title():
+    context = {"contact": {"name": "", "title": "Plan Drawer"}, "ref": "R1"}
+    context["project"] = {"name": "Tower"}
+    assert cover.render_cover_note("en", context).startswith("Dear Plan Drawer,")
+    context["contact"]["name"] = "Sam"
+    assert cover.render_cover_note("en", context).startswith("Dear Sam,")
+    assert "Plan Drawer" in cover.render_cover_note(
+        "ar", {**context, "contact": {"name": "", "title": "Plan Drawer"}}
+    )
+
+
+def test_notes_can_use_the_authority_and_contact_title():
+    cover.save_cover_note("en", "To {{ contact.title }} at {{ authority.name }}")
+    ctx = {"contact": {"title": "Chief"}, "authority": {"name": "SEWA"}}
+    assert cover.render_cover_note("en", ctx) == "To Chief at SEWA"
+
+
 def test_unknown_placeholder_rejected():
     with pytest.raises(ValueError, match="Unknown placeholders"):
         cover.save_cover_note("en", "Hi {{ nope }}")
