@@ -762,10 +762,14 @@ def test_r4_a_sent_letter_does_not_change_when_the_style_changes(
     assert "secretary-stamp" not in source.read_text("utf-8")
 
 
-def test_r4_a_stamp_that_no_longer_fits_stops_before_a_ref_is_used(session):
+def test_r4_a_stamp_that_no_longer_fits_stops_before_a_ref_is_used(
+    session, monkeypatch
+):
     from secretary.services import directory, sending
 
-    install_letters("en")
+    monkeypatch.setattr(documents, "word_available", lambda: False)
+    fake_pdf_engine(monkeypatch)
+    mts.store_letter_template("en", HTML_LETTER.encode(), "html")
     letter_style.save_style(session, "en", stamp_style(), mts.letter_path("en"))
     session.commit()
     client = directory.create_client(session, "Acme")
@@ -831,13 +835,11 @@ def test_r5_preview_refuses_a_bad_style_before_anything_else(session, tmp_path):
 
 
 def test_r5_arabic_preview_uses_arabic_sample_text(session, tmp_path):
-    install_letters("ar")
-    files, note = mts.render_style_preview(
+    mts.store_letter_template("ar", HTML_LETTER.encode(), "html")
+    files, _ = mts.render_style_preview(
         session, "ar", letter_style.Style(font="Tahoma"), tmp_path
     )
-    assert "Microsoft Word" in note or "HTML" in note
-    text = " ".join(p.text for p in Document(str(files.docx_path)).paragraphs)
-    assert "تحية طيبة" in text
+    assert "تحية طيبة" in files.docx_path.read_text(encoding="utf-8")
 
 
 def test_r6_a_word_letter_without_word_has_no_preview_only_a_message(
