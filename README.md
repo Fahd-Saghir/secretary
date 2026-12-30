@@ -4,6 +4,8 @@ A local Windows tool that sends templated business emails (NOC, payment request,
 
 Full requirements: [docs/PRD.md](docs/PRD.md).
 
+Flowcharts of every workflow (create a letter, reference numbers, uploads, History, set-up pages, backup and restore): [docs/workflows.md](docs/workflows.md).
+
 ## Status
 Early development.
 - M0 project setup: done
