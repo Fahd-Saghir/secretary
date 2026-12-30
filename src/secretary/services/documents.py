@@ -17,7 +17,7 @@ from markupsafe import Markup, escape
 
 from secretary.db.models import Authority, Client, Contact, CustomFieldDef, Project
 from secretary.services import letter_style, rich_text, word_copy
-from secretary.services.directory import contact_label
+from secretary.services.directory import PROJECT_DETAILS, contact_label
 
 
 class RenderError(ValueError):
@@ -105,6 +105,13 @@ def build_context(
             "name": project.name,
             "code": project.code,
             "notes": project.notes,
+            # sample projects are never saved, so these may still be None
+            "client": project.client_name or "",
+            **{
+                c: getattr(project, c) or ""
+                for c in PROJECT_DETAILS
+                if c != "client_name"
+            },
         },
         "authority": {
             "name": authority.name if authority else "",

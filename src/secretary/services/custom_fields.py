@@ -37,7 +37,7 @@ TEMPLATE_KEYWORDS = frozenset(
 # Built-in project attributes available as project.<name> in templates.
 # Project fields live in a dict, so its method names (items, values, get, ...)
 # would print "<built-in method ...>" in a letter instead of the value.
-PROJECT_RESERVED_KEYS = frozenset({"name", "code", "notes"} | set(dir(dict)))
+PROJECT_RESERVED_KEYS = variables.PROJECT_KEYS | set(dir(dict))
 
 
 def make_key(label: str) -> str:

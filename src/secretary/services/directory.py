@@ -35,6 +35,17 @@ NAME_MAX = 200
 CODE_MAX = 50
 ABBREVIATION_MAX = 20
 
+ENGINEERS = (1, 2, 3)
+# The project's client and engineer columns, with their label in forms, errors and Excel.
+PROJECT_DETAILS = {
+    "client_name": "Client",
+    **{
+        f"engineer{n}_{part}": f"Engineer {n} {part}"
+        for n in ENGINEERS
+        for part in ("name", "email")
+    },
+}
+
 
 def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
     value = (value or "").strip()
@@ -81,6 +92,14 @@ def _abbreviation(value: str) -> str:
 
 def valid_email(email: str) -> bool:
     return bool(_EMAIL_RE.match((email or "").strip()))
+
+
+def _optional_email(email: str) -> str:
+    """Stripped and lower case; empty is fine (it is only needed to send)."""
+    email = _limited((email or "").strip().lower(), "Email", 320)
+    if email and not valid_email(email):
+        raise ValueError(f"'{email}' is not a valid email address.")
+    return email
 
 
 def same_key(text: str) -> str:
@@ -267,14 +286,6 @@ def list_authorities(
     return list(session.scalars(stmt))
 
 
-def _contact_email(email: str) -> str:
-    """Stripped and lower case; empty is fine (it is only needed to send)."""
-    email = _limited((email or "").strip().lower(), "Email", 320)
-    if email and not valid_email(email):
-        raise ValueError(f"'{email}' is not a valid email address.")
-    return email
-
-
 def create_contact(
     session: Session,
     authority: Authority,
@@ -286,7 +297,7 @@ def create_contact(
     contact = Contact(
         title=_required(title, "Title"),
         name=_limited(name.strip(), "Name", NAME_MAX),
-        email=_contact_email(email),
+        email=_optional_email(email),
     )
     authority.contacts.append(contact)
     session.flush()
@@ -298,7 +309,7 @@ def update_contact(
 ) -> Contact:
     title = _required(title, "Title")
     name = _limited(name.strip(), "Name", NAME_MAX)
-    email = _contact_email(email)  # all checks pass before anything is changed
+    email = _optional_email(email)  # all checks pass before anything is changed
     contact.title, contact.name, contact.email = title, name, email
     session.flush()
     return contact
@@ -343,6 +354,21 @@ def _project_values(session: Session, custom_values: dict | None) -> dict:
     return custom_fields.normalize_values(definitions, custom_values or {})
 
 
+def _project_details(details: dict[str, str] | None) -> dict[str, str]:
+    """The checked values of the client and engineer columns that were given."""
+    checked = {}
+    for column, value in (details or {}).items():
+        label = PROJECT_DETAILS[column]  # an unknown column is a bug
+        if column.endswith("_email"):
+            try:
+                checked[column] = _optional_email(value)
+            except ValueError as e:
+                raise ValueError(f"{label}: {e}") from None
+        else:
+            checked[column] = _limited((value or "").strip(), label, NAME_MAX)
+    return checked
+
+
 def create_project(
     session: Session,
     client: Client | None,
@@ -350,11 +376,14 @@ def create_project(
     code: str = "",
     notes: str = "",
     custom_values: dict | None = None,
+    details: dict[str, str] | None = None,
 ) -> Project:
     """Add a project. `client` is optional: when given, the project is linked
-    to it (more links can be set with set_links)."""
+    to it (more links can be set with set_links). `details` holds the client
+    text and the engineers by column name (see PROJECT_DETAILS)."""
     name = _linkable_name(name, "Project name")
     code = _project_code(code)
+    checked = _project_details(details)
     if find_duplicate(session, Project.name, name):
         raise ValueError(_project_clash(name))
     project = Project(
@@ -362,6 +391,7 @@ def create_project(
         code=code,
         notes=notes,
         custom_values=_project_values(session, custom_values),
+        **checked,
     )
     if client is not None:
         project.clients.append(client)
@@ -378,9 +408,12 @@ def update_project(
     notes: str,
     status: str,
     custom_values: dict,
+    details: dict[str, str] | None = None,
 ) -> Project:
+    """Change a project. A column missing from `details` keeps its value."""
     name = _linkable_name(name, "Project name", project.name)
     code = _project_code(code, project.code)
+    checked = _project_details(details)
     if status not in PROJECT_STATUSES:
         raise ValueError(f"Status must be one of {', '.join(PROJECT_STATUSES)}.")
     if find_duplicate(session, Project.name, name, exclude_id=project.id):
@@ -391,6 +424,8 @@ def update_project(
     project.notes = notes
     project.status = status
     project.custom_values = values
+    for column, value in checked.items():
+        setattr(project, column, value)
     _flush(session, _project_clash(name))
     return project
 

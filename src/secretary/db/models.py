@@ -124,6 +124,15 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     code: Mapped[str] = mapped_column(String(50), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    # The client as plain text (not linked to the client records) and the three
+    # engineers working on the project.
+    client_name: Mapped[str] = mapped_column(String(200), default="")
+    engineer1_name: Mapped[str] = mapped_column(String(200), default="")
+    engineer1_email: Mapped[str] = mapped_column(String(320), default="")
+    engineer2_name: Mapped[str] = mapped_column(String(200), default="")
+    engineer2_email: Mapped[str] = mapped_column(String(320), default="")
+    engineer3_name: Mapped[str] = mapped_column(String(200), default="")
+    engineer3_email: Mapped[str] = mapped_column(String(320), default="")
     status: Mapped[str] = mapped_column(String(20), default="active")
     custom_values: Mapped[dict] = mapped_column(JSON, default=dict)
     archived: Mapped[bool] = mapped_column(default=False)
