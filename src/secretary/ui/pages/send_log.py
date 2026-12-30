@@ -1,10 +1,11 @@
 import streamlit as st
 
 from secretary.services import sending
-from secretary.ui.common import db, show_document_details
+from secretary.ui.common import db, show_document_details, show_flash
 
 st.title("Send log")
-st.caption("Every send attempt, newest first (the latest 200).")
+show_flash()
+st.caption("Every letter created and every email sent, newest first (the latest 200).")
 
 status = st.selectbox(
     "Show",
@@ -38,4 +39,4 @@ with db() as session:
 
     labels = {d.id: f"{d.ref} - {d.subject or d.message_type.name}" for d in documents}
     chosen = st.selectbox("Details", list(labels), format_func=labels.get)
-    show_document_details(next(d for d in documents if d.id == chosen))
+    show_document_details(session, next(d for d in documents if d.id == chosen))

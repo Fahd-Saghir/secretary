@@ -276,12 +276,12 @@ def test_r1_new_names_are_in_place_and_the_old_ones_are_gone(old_engine):
     # the hidden contact rows now point at the renamed table
     keys = inspector.get_foreign_keys("contact")
     assert [k["referred_table"] for k in keys] == ["recipient"]
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0013",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
 
 
 def test_r1_start_up_makes_a_backup_first(old_engine, tmp_path):
     init_db(old_engine)
-    backup = tmp_path / "old.db.before-0013.bak"
+    backup = tmp_path / "old.db.before-0014.bak"
     assert backup.exists()
     copy = make_engine(backup)
     assert _rows(copy, "SELECT count(*) FROM authority") == [(2,)]
@@ -305,7 +305,7 @@ def test_r1_a_failure_inside_the_upgrade_leaves_0012_intact_and_a_retry_works(
     with old_engine.begin() as conn:  # after the cause is removed a retry works
         _sql(conn, "DROP TABLE project_recipient")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0013",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
     assert _rows(old_engine, "SELECT count(*) FROM recipient") == [(2,)]
 
 
@@ -334,8 +334,8 @@ def test_r1_an_old_database_from_before_0012_goes_through_in_one_start(tmp_path)
     with engine.begin() as conn:
         command.upgrade(alembic_config(conn), "0008")
     init_db(engine)
-    assert _rows(engine, "SELECT version_num FROM alembic_version") == [("0013",)]
-    assert (tmp_path / "older.db.before-0013.bak").exists()
+    assert _rows(engine, "SELECT version_num FROM alembic_version") == [("0014",)]
+    assert (tmp_path / "older.db.before-0014.bak").exists()
     engine.dispose()
 
 

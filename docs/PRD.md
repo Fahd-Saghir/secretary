@@ -36,9 +36,9 @@ Secretary is a local Windows tool that lets a subcontractor send recurring busin
 **Document** = one created letter: the client name as text (the project's Client when the letter was made), project, recipient, message type, ref number, date, parameters used, language, file paths (.docx and PDF), status. Letters emailed by older versions also keep the addresses they went to.
 **Invoice record** = created automatically for message types flagged "invoice": amount, issue date, due date, status (Sent / Paid / Overdue), paid date.
 **Ref counter**: per message type (scope rules TBD, see 9).
-**Send log**: timestamp, recipients, CC/BCC, subject, attachments, success or error message.
+**Send log**: timestamp, recipients, CC/BCC, subject, attachments, success or error message. It is written only when a letter is created or an email is sent; a letter that could not be made leaves no entry (rows from older versions that failed stay as they were). A letter can have **uploaded files** (PDF, Word, JPG or PNG, up to 20 MB each), added from the Send log or the Timeline and never deleted.
 
-Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.docx|pdf` (letters filed earlier under a client folder stay where they are).
+Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.docx|pdf` (letters filed earlier under a client folder stay where they are). A file uploaded to a letter is stored next to the letter's files as `<Ref>-upload-<n>-<name>`.
 
 ## 7. Features
 
@@ -47,7 +47,7 @@ Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.
 2. Pick **message type**, then **language** (only if the type offers a second language).
 3. Fill the type's **parameters** (see 7.4). Date defaults to today with a date picker; ref number is auto-suggested.
 4. **Preview**: shows the rendered email (subject and body) and the generated PDF. Body is editable if the message type allows.
-5. **Download softcopy**: the ref number is reserved only at this step, then the document is generated, the files are archived, and the log is written. Emailing the PDF (step 6 and the BCC rule below) is built but not offered on this page for now: a recipient has no email address.
+5. **Download softcopy**: the Word/HTML file and the PDF are made first; only when both exist are the ref number kept, the files archived and the log written, all together. If the PDF cannot be made, nothing is written and the number is used by the next letter. Emailing the PDF (step 6 and the BCC rule below) is built but not offered on this page for now: a recipient has no email address.
 6. On SMTP failure the document is not marked as sent, the error is shown plainly, and the ref number is kept (not reused) and flagged in the log.
 
 Every email is BCC'd to the primary user's address (configurable).

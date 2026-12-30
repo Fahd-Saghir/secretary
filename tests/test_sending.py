@@ -203,15 +203,16 @@ def test_partly_refused_recipients_are_recorded_as_partial(session, setup):
     assert handler.envelopes  # the others did receive it
 
 
-def test_pdf_failure_is_logged_and_nothing_is_sent(session, setup, monkeypatch):
+def test_pdf_failure_writes_nothing_and_nothing_is_sent(session, setup, monkeypatch):
     handler, draft = setup
 
     def broken(*_args, **_kwargs):
         raise documents.RenderError("Word could not create the PDF: boom")
 
     monkeypatch.setattr(documents, "convert_to_pdf", broken)
-    doc = sending.send(session, draft)
-    assert doc.status == "failed" and "boom" in doc.error
+    with pytest.raises(documents.RenderError, match="boom"):
+        sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
     assert handler.envelopes == []
 
 
@@ -220,9 +221,10 @@ def test_existing_archive_file_is_never_overwritten(session, setup):
     path = archive.absolute("Marina Tower/2026/SRM_R18_001.docx")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"precious")
-    doc = sending.send(session, draft)
-    assert doc.status == "failed" and "already exist" in doc.error
+    with pytest.raises(documents.RenderError, match="already exist"):
+        sending.send(session, draft)
     assert path.read_bytes() == b"precious"
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
 
 
 def _letter_text(doc):
@@ -474,7 +476,7 @@ def test_failed_attempts_do_not_block_a_retry(session, setup, monkeypatch):
     assert sending.send(session, draft).status == "sent"
 
 
-def test_crash_mid_send_leaves_a_complete_pending_row(session, setup, monkeypatch):
+def test_crash_while_the_pdf_is_made_leaves_no_row(session, setup, monkeypatch):
     _, draft = setup
 
     def killed(*_args, **_kwargs):
@@ -484,21 +486,20 @@ def test_crash_mid_send_leaves_a_complete_pending_row(session, setup, monkeypatc
     with pytest.raises(KeyboardInterrupt):
         sending.send(session, draft)
     session.rollback()
-    doc = session.scalars(select(Document)).one()
-    assert doc.status == "pending"
-    assert doc.subject == "NOC - Marina Tower" and doc.body.startswith("Dear SEWA")
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
+    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
 
 
-def test_unexpected_error_keeps_the_content(session, setup, monkeypatch):
+def test_unexpected_error_is_shown_and_writes_nothing(session, setup, monkeypatch):
     _, draft = setup
 
     def boom(*_args, **_kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr(documents, "convert_to_pdf", boom)
-    doc = sending.send(session, draft)
-    assert doc.status == "failed" and "disk full" in doc.error
-    assert doc.subject and doc.body
+    with pytest.raises(ValueError, match=r"\(OSError\): disk full"):
+        sending.send(session, draft)
+    assert session.scalar(select(func.count()).select_from(Document)) == 0
 
 
 def test_lost_connection_after_handover_is_uncertain_not_failed(

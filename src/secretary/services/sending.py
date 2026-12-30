@@ -1,20 +1,28 @@
-"""The send flow: validate, preview, send, archive and log.
+"""The send flow: validate, preview, create the letter, archive and log.
 
 Order of work in `send`:
-1. Cheap checks that cost nothing (settings, password, Word, a dry-run render),
-   so a mistake never uses up a reference number.
-2. Reserve the ref and write the Document row (status "pending"), then commit.
-   From here on the ref is on record, whatever happens next.
-3. Render the Word file and PDF into the archive, email the PDF, and record
-   the outcome: sent, partial (some recipients refused) or failed.
+1. Cheap checks (settings, password, Word) that cost nothing.
+2. Make the letter file and the PDF in a temporary folder, with the reference
+   the letter would get. The database is not locked while Word works.
+3. Only when both files exist, one short transaction reserves the number,
+   copies the files into the archive and writes the letter's row (and its
+   invoice). An error before the commit leaves no row, no archive file and an
+   unused number. A marker file lets the next letter clean up after a crash
+   between the copy and the commit.
+4. For an email only: send the PDF and record the outcome (sent, partial,
+   uncertain or failed). A failed email keeps its row and its number.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import html
 import json
+import logging
+import os
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +39,7 @@ from secretary.db.models import (
     Recipient,
     _now,
 )
+from secretary.db.session import data_dir
 from secretary.services import (
     archive,
     cover,
@@ -45,6 +54,8 @@ from secretary.services import (
 from secretary.services import message_types as mts
 from secretary.services.directory import valid_email
 from secretary.services.settings import SmtpSettings, load_smtp
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -249,11 +260,17 @@ def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> 
             )
 
 
+MAX_TRIES = 3
+MARKER_NAME = "creating.json"
+
+
 def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Document:
-    """Send the message, or with `draft.send_email` False only make, archive and
-    log the PDF. Raises ValueError (or MissingPasswordError) if it cannot even be
-    attempted; nothing is recorded then. Once a ref is reserved, every outcome,
-    including failure, is recorded on the returned Document."""
+    """Create the letter: make its files, then give it a number, archive it and
+    log it in one step. With `draft.send_email` also email the PDF.
+
+    Raises ValueError (or MissingPasswordError) if the letter cannot be created;
+    nothing is written then and the number stays free. Once the letter exists,
+    an email that fails is recorded on the returned Document."""
     settings = None
     if draft.send_email:
         settings = load_smtp(session)
@@ -264,30 +281,178 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     if not documents.pdf_engine_available(letter):
         raise documents.RenderError(documents.pdf_engine_missing_message(letter))
     style = letter_style.load_style(session, draft.language)
-    # Dry run, including the letter fill: problems found now cost no ref number.
-    trial = render(session, draft, suggested_ref(session, draft))
-    with tempfile.TemporaryDirectory(prefix="secretary_dry_") as tmp:
-        documents.render_source(
-            letter, trial.context, Path(tmp) / ("dry" + letter.suffix), style
+    for _ in range(MAX_TRIES):
+        try:
+            made = _attempt(session, draft, settings, style, allow_duplicate)
+        except ValueError:
+            raise
+        except Exception as e:
+            logger.exception("The letter could not be created")
+            raise ValueError(
+                f"The letter could not be created ({type(e).__name__}): {e}"
+            ) from e
+        if made:
+            break
+    else:
+        raise ValueError(
+            "Other letters were being created at the same time. Try again."
         )
-    if draft.send_email:  # a broken email note must not cost a reference number
-        cover.render_cover_note(draft.language, trial.context)
-    if not allow_duplicate:
-        _check_not_duplicate(session, draft, trial)
+    doc, rendered = made
+    if settings:
+        _email(session, doc, rendered, settings)
+    return doc
 
+
+def _attempt(
+    session: Session,
+    draft: Draft,
+    settings: SmtpSettings | None,
+    style: letter_style.Style,
+    allow_duplicate: bool,
+) -> tuple[Document, Rendered] | None:
+    """Make the files in a temporary folder, then record the letter. None means
+    another tab took the number while the files were made: the number is printed
+    in the letter, so the caller must start again."""
+    # A file still held by Word must not turn a created letter into an error.
+    with tempfile.TemporaryDirectory(
+        prefix="secretary_letter_", ignore_cleanup_errors=True
+    ) as tmp:
+        ref = suggested_ref(session, draft)
+        rendered = render(session, draft, ref)
+        if settings:  # a broken email note must not stop the letter late
+            cover.render_cover_note(draft.language, rendered.context)
+        if not allow_duplicate:  # early, so nobody waits for Word first
+            _check_not_duplicate(session, draft, rendered)
+        files = documents.render_files(
+            mts.letter_path(draft.language),
+            rendered.context,
+            Path(tmp),
+            archive.safe_name(ref),
+            style,
+        )
+        if files.pdf_path is None:
+            raise documents.RenderError(files.pdf_error)
+        doc = _record(session, draft, rendered, files, settings, ref, allow_duplicate)
+    return (doc, rendered) if doc else None
+
+
+def _marker_path() -> Path:
+    return data_dir() / MARKER_NAME
+
+
+def _write_marker(relative_paths: list[str]) -> None:
+    with _marker_path().open("w", encoding="utf-8") as marker:
+        json.dump(relative_paths, marker)
+        marker.flush()
+        os.fsync(marker.fileno())
+
+
+def _remove_leftovers(session: Session) -> None:
+    """Delete the files a crashed letter copied but never committed. Only files
+    named in the marker and in no Document row are touched. Call it only while
+    holding the database write lock, so the files cannot be another tab's."""
+    marker = _marker_path()
+    if not marker.exists():
+        return
     try:
-        ref = refs.reserve_ref(session, draft.project)
-        rendered = render(session, draft, ref)  # same inputs, so this cannot differ
-    except BaseException:
-        session.rollback()  # never leave a reserved number half-applied
+        listed = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        listed = []  # an unreadable marker lists nothing
+    if not isinstance(listed, list):
+        listed = []
+    for relative in (p for p in listed if isinstance(p, str)):
+        in_use = session.scalar(
+            select(Document.id).where(
+                (Document.docx_file == relative) | (Document.pdf_file == relative)
+            )
+        )
+        if in_use is None:
+            archive.absolute(relative).unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+
+
+def _undo_copies(copied: list[Path]) -> None:
+    """Remove this call's archive files, then the marker. If a file cannot be
+    removed the marker stays, so the next letter tries again."""
+    try:
+        for path in copied:
+            path.unlink(missing_ok=True)
+        _marker_path().unlink(missing_ok=True)
+    except OSError:
+        logger.exception("Files of a failed letter could not be removed")
+
+
+def _record(
+    session: Session,
+    draft: Draft,
+    rendered: Rendered,
+    files: documents.RenderedFiles,
+    settings: SmtpSettings | None,
+    ref: str,
+    allow_duplicate: bool,
+) -> Document | None:
+    """The only place that writes a letter: one short transaction that reserves
+    the number, copies the files into the archive and writes the row. Returns
+    None, having written nothing, if the number is no longer the one in `ref`."""
+    copied: list[Path] = []
+    try:
+        if refs.reserve_ref(session, draft.project) != ref:
+            session.rollback()
+            return None
+        _remove_leftovers(session)
+        if not allow_duplicate:  # another tab may have finished the same letter
+            _check_not_duplicate(session, draft, rendered)
+        docx_file, pdf_file = archive.relative_paths(
+            draft.project.name, draft.date, ref, files.docx_path.suffix.lstrip(".")
+        )
+        targets = [archive.absolute(docx_file), archive.absolute(pdf_file)]
+        for relative, target in zip((docx_file, pdf_file), targets, strict=True):
+            if target.exists():
+                raise documents.RenderError(
+                    f"Archive files for {ref} already exist ({relative}); nothing "
+                    "was overwritten. Move or rename them, then create the letter "
+                    "again."
+                )
+        doc = _new_document(draft, rendered, settings, ref, docx_file, pdf_file)
+        session.add(doc)
+        try:
+            session.flush()
+        except IntegrityError:  # a project, recipient or subject is gone
+            raise ValueError(
+                "The project, recipient or subject was deleted in the meantime. "
+                "Reload the page and try again."
+            ) from None
+        if settings is None:  # PDF only: the letter is complete
+            invoices.create_for_document(session, doc)
+        _write_marker([docx_file, pdf_file])
+        sources = [files.docx_path, files.pdf_path]
+        for source, target in zip(sources, targets, strict=True):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copied.append(target)  # before the copy: a half-written file counts
+            shutil.copyfile(source, target)
+        session.commit()
+    except Exception:
+        if copied:  # else the marker may belong to an earlier crash: keep it
+            _undo_copies(copied)  # while the write lock is still held
+        session.rollback()
         raise
-    docx_file, pdf_file = archive.relative_paths(
-        draft.project.name,
-        draft.date,
-        ref,
-        letter.suffix.lstrip("."),
-    )
-    doc = Document(
+    except BaseException:  # the program is being stopped: the marker stays
+        session.rollback()
+        raise
+    with contextlib.suppress(OSError):  # the next letter handles a stale marker
+        _marker_path().unlink()
+    return doc
+
+
+def _new_document(
+    draft: Draft,
+    rendered: Rendered,
+    settings: SmtpSettings | None,
+    ref: str,
+    docx_file: str,
+    pdf_file: str,
+) -> Document:
+    return Document(
         ref=ref,
         message_type_id=draft.message_type.id,
         client_name=draft.project.client_name,
@@ -303,56 +468,21 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         cc_addresses=list(draft.cc) if draft.send_email else [],
         bcc_address=settings.bcc_address if settings else "",
         official=draft.official,
+        status="pending" if settings else "generated",
         docx_file=docx_file,
         pdf_file=pdf_file,
     )
-    session.add(doc)
-    # Ref and full content are on record before any slow step, so a crash from
-    # here on leaves a complete "interrupted" row rather than an empty one.
-    try:
-        session.commit()
-    except IntegrityError:  # another message type already produced this ref
-        session.rollback()
-        raise ValueError(
-            f"The reference {ref} already exists. Change the reference format "
-            "of this project so it cannot repeat."
-        ) from None
-
-    _deliver(session, doc, rendered, settings, style)
-    return doc
 
 
-def _deliver(
-    session: Session,
-    doc: Document,
-    rendered: Rendered,
-    settings: SmtpSettings | None,
-    style: letter_style.Style,
+def _email(
+    session: Session, doc: Document, rendered: Rendered, settings: SmtpSettings
 ) -> None:
+    """Email the PDF of a letter that exists and record what happened. The row
+    was committed as pending before this started, so a crash leaves it complete."""
     try:
-        docx_path = archive.absolute(doc.docx_file)
-        pdf_path = archive.absolute(doc.pdf_file)
-        if docx_path.exists() or pdf_path.exists():
-            raise documents.RenderError(
-                f"Archive files for {doc.ref} already exist; nothing was overwritten."
-            )
-        files = documents.render_files(
-            mts.letter_path(doc.language),
-            rendered.context,
-            docx_path.parent,
-            docx_path.stem,
-            style,
-        )
-        if files.pdf_path is None:
-            raise documents.RenderError(files.pdf_error)
-        if settings is None:  # PDF only: kept in the archive, nothing is emailed
-            doc.status = "generated"
-            invoices.create_for_document(session, doc)
-            session.commit()
-            return
-
         rtl = doc.language in mts.RTL_LANGUAGES
         note = cover.render_cover_note(doc.language, rendered.context)
+        pdf_path = archive.absolute(doc.pdf_file)
         message = smtp.build_message(
             settings,
             to=doc.to_addresses,
