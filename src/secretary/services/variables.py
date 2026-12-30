@@ -66,6 +66,20 @@ VARIABLES: tuple[Variable, ...] = (
     Variable("project.code", "Project code", "SP-01"),
     Variable("project.notes", "Project notes", "Phase 2"),
     Variable(
+        "project.client",
+        "Client typed on the project (may be empty)",
+        "Sample Client Co.",
+    ),
+    *(
+        Variable(
+            f"project.engineer{n}_{part}",
+            f"Engineer {n}'s {part} (may be empty)",
+            example,
+        )
+        for n, name in ((1, "Sam Carter"), (2, "Lee Hart"), (3, "Ana Cruz"))
+        for part, example in (("name", name), ("email", f"engineer{n}@example.com"))
+    ),
+    Variable(
         "authority.name", "Authority the letter is addressed to", "Sample Authority"
     ),
     Variable(
@@ -98,6 +112,10 @@ VARIABLES: tuple[Variable, ...] = (
 )
 
 INVOICE_NAMES = frozenset(v.name for v in VARIABLES if v.letter == INVOICE)
+# project.<key> built-ins; a custom project field cannot use these keys.
+PROJECT_KEYS = frozenset(
+    v.name.removeprefix("project.") for v in VARIABLES if v.name.startswith("project.")
+)
 
 
 def _top(name: str) -> str:
@@ -129,6 +147,8 @@ def reference_rows(project_fields: list[tuple[str, str, str]]) -> list[dict]:
         for v in VARIABLES
     ]
     for key, label, example in project_fields:
+        if key in PROJECT_KEYS:  # the built-in value is the one a letter prints
+            continue
         rows.append(
             {
                 "Variable": "{{ project." + key + " }}",

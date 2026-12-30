@@ -113,6 +113,35 @@ def _new_client_dialog() -> None:
             st.rerun()
 
 
+def _detail_inputs(key: str, project: Project | None = None) -> dict[str, str]:
+    """The Client box and a name and email box per engineer; the typed values by column.
+
+    No max_chars: a box would cut the text silently, and too long text is an error."""
+
+    def box(column: str, **options) -> str:
+        return st.text_input(
+            directory.PROJECT_DETAILS[column],
+            value=getattr(project, column) if project else "",
+            key=f"detail_{key}_{column}_{_gen()}",
+            **options,
+        )
+
+    values = {
+        "client_name": box(
+            "client_name",
+            help="Plain text, printed in letters as {{ project.client }}. "
+            "It is separate from the linked clients below.",
+        )
+    }
+    for n in directory.ENGINEERS:
+        name_box, email_box = st.columns(2)
+        with name_box:
+            values[f"engineer{n}_name"] = box(f"engineer{n}_name")
+        with email_box:
+            values[f"engineer{n}_email"] = box(f"engineer{n}_email")
+    return values
+
+
 @st.dialog("New project")
 def _new_project_dialog() -> None:
     with db() as session:
@@ -123,6 +152,7 @@ def _new_project_dialog() -> None:
             help="Used in the reference number: SRM/<code>/<number>. Letters, digits, - _ .",
         )
         notes = st.text_area("Notes")
+        details = _detail_inputs("new")
         raw = {d.key: render_custom_field(d, key="new_project") for d in definitions}
         clients = _link_picker(
             "Clients (optional)", directory.list_clients(session), [], "new_project_cl"
@@ -137,7 +167,7 @@ def _new_project_dialog() -> None:
             try:
                 values = custom_fields.normalize_values(definitions, raw)
                 created = directory.create_project(
-                    session, None, name, code, notes, values
+                    session, None, name, code, notes, values, details
                 )
                 directory.set_links(created, clients=clients, authorities=authorities)
                 session.commit()
@@ -315,10 +345,14 @@ def _projects_tab(session, show_archived: bool) -> None:
                 "Name": p.name,
                 "Code": p.code,
                 "Status": p.status,
+                "Client": p.client_name,
                 "Clients": _names(p.clients),
                 "Authorities": _names(p.authorities),
                 "Archived": p.archived,
-                **{d.label: p.custom_values.get(d.key, "") for d in definitions},
+                **{
+                    transfer.field_header(d): p.custom_values.get(d.key, "")
+                    for d in definitions
+                },
             }
             for p in projects
         ],
@@ -350,6 +384,7 @@ def _projects_tab(session, show_archived: bool) -> None:
             index=directory.PROJECT_STATUSES.index(project.status),
         )
         notes = st.text_area("Notes", value=project.notes)
+        details = _detail_inputs(str(project.id), project)
         raw = {
             d.key: render_custom_field(
                 d,
@@ -377,7 +412,7 @@ def _projects_tab(session, show_archived: bool) -> None:
         if save:
             values = custom_fields.normalize_values(definitions, raw)
             directory.update_project(
-                session, project, name, code, notes, status, values
+                session, project, name, code, notes, status, values, details
             )
             directory.set_links(project, clients=clients, authorities=authorities)
             session.commit()

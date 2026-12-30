@@ -295,7 +295,17 @@ def _sample_context(
     return documents.build_context(
         Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
         Project(
-            name="Sample Project", code="SP-01", notes="", custom_values=project_values
+            name="Sample Project",
+            code="SP-01",
+            notes="",
+            client_name="Sample Client Co.",
+            engineer1_name="Sam Carter",
+            engineer1_email="engineer1@example.com",
+            engineer2_name="Lee Hart",
+            engineer2_email="engineer2@example.com",
+            engineer3_name="Ana Cruz",
+            engineer3_email="engineer3@example.com",
+            custom_values=project_values,
         ),
         [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
         dt.date.today(),

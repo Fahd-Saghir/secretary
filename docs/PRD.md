@@ -30,7 +30,7 @@ Secretary is a local Windows tool that lets a subcontractor send recurring busin
 - Fully offline apart from sending mail. All data local.
 
 ## 6. Core concepts and data model
-**Client** (company), **Project** (name, code, notes, status) and **Authority** are independent records that can optionally be linked to each other.
+**Client** (company), **Project** (name, code, notes, status, a plain-text client, and three engineers with an optional name and email each) and **Authority** are independent records that can optionally be linked to each other.
 **Authority** (name, address, optional links to clients and projects) -> has many **Contacts** (title required, name and email optional; no unique rule). Contacts have no language: the letter language comes from the message type.
 **Message type** (admin-defined, see 7.4).
 **Document** = one sent item: client, project, authority, contact(s), message type, ref number, date, parameters used, language, file paths (.docx and PDF), send status.
@@ -69,7 +69,7 @@ Defined through an admin screen (no code edits). Each message type has:
 - **One shared Word letter template per language** (letterhead, stamp, layout), uploaded once in Settings; every message type uses it.
 - Email subject and email body templates per language.
 - Subject and text are **fixed per message type** (per language); the text can be edited for a single letter on the Send screen.
-- **Standard parameters** (always present, not configurable): client (name, address), project, authority (name, address), contact(s) (title, name, email; `contact` is the first chosen, `contacts` the list; `contact.role` is kept as an alias of the title), date, ref number, subject, body, and `recipient`, a ready-made block (the contact's title and name, then the authority's name and address) for the letter's "To" lines. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
+- **Standard parameters** (always present, not configurable): client (name, address), authority (name, address), contact(s) (title, name, email; `contact` is the first chosen, `contacts` the list; `contact.role` is kept as an alias of the title), project (name, code, notes, `project.client` and `project.engineer1_name` ... `project.engineer3_email`), date, ref number, subject, body, and `recipient`, a ready-made block (the contact's title and name, then the authority's name and address) for the letter's "To" lines. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
 - **Ref number format**: configurable, **left empty for now** (see 9).
 - Flag: "tracked as invoice". Invoice types take an amount and optional due date at send time (available as `{{ amount }}` and `{{ due_date }}` in their subject and text); invoice records read their values from those.
 - Default CC and extra static attachments (optional).
@@ -80,6 +80,7 @@ Defined through an admin screen (no code edits). Each message type has:
 - Contacts belong to an authority and are selectable by title (and name) at send time.
 - Quick-add an authority (with its first contact) or a project from within the send flow.
 - Excel import/export has Authorities and Authority contacts sheets.
+- A project holds a plain-text **client** (not linked to the client records) and three **engineers** (optional name and email each), available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2, 3). They are stored and usable in letters; engineers are not emailed yet. The Projects sheet in Excel carries these seven columns.
 - **Custom project fields**: the admin defines extra fields for projects in-app (key, label, type: text, long text, number, date, dropdown, required flag, default), e.g. site, PO number, contract value. Values are entered per project and are available as placeholders in templates and email text (e.g. `{{project.po_number}}`) and shown on the project timeline header.
 
 ### 7.6 Reference numbers (P0 skeleton, format TBD)

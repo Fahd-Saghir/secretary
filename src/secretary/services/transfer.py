@@ -27,7 +27,14 @@ CLIENT_COLUMNS = ["Name", "Abbreviation", "Address", "Notes"]
 # project-authority on Authorities. Several names in one cell are separated by ";".
 AUTHORITY_COLUMNS = ["Name", "Address", "Clients", "Projects"]
 AUTHORITY_CONTACT_COLUMNS = ["Authority", "Name", "Title", "Email"]
-PROJECT_COLUMNS = ["Name", "Code", "Status", "Notes", "Clients"]
+PROJECT_COLUMNS = [
+    "Name",
+    "Code",
+    "Status",
+    "Notes",
+    "Clients",
+    *directory.PROJECT_DETAILS.values(),
+]
 MESSAGE_TYPE_COLUMNS = ["Name", "Language", "Subject", "Text", "Invoice", "Default CC"]
 SHEETS = ("Clients", "Projects", "Authorities", "Authority contacts", "Message types")
 OLD_FORMAT_MESSAGE = (
@@ -85,7 +92,7 @@ def _write(sheet, header: list[str], rows: list[list]) -> None:
     sheet.freeze_panes = "A2"
 
 
-def _field_header(definition) -> str:
+def field_header(definition) -> str:
     """A project field's column title; never equal to a standard column."""
     taken = {c.casefold() for c in PROJECT_COLUMNS}
     label = definition.label
@@ -122,12 +129,13 @@ def export_workbook(session: Session) -> bytes:
     ]
     project_rows = [
         [p.name, p.code, p.status, p.notes, join(x.name for x in p.clients)]
+        + [getattr(p, column) for column in directory.PROJECT_DETAILS]
         + [str(p.custom_values.get(d.key, "")) for d in definitions]
         for p in directory.list_projects(session)
     ]
     _write(
         book.create_sheet("Projects"),
-        PROJECT_COLUMNS + [_field_header(d) for d in definitions],
+        PROJECT_COLUMNS + [field_header(d) for d in definitions],
         project_rows,
     )
     _write(book.create_sheet("Authorities"), AUTHORITY_COLUMNS, authority_rows)
@@ -260,9 +268,14 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                 row, "Clients", lambda n: _client_by_name(session, n), "client"
             )
             raw = {
-                d.key: row[_field_header(d)]
+                d.key: row[field_header(d)]
                 for d in definitions
-                if row.get(_field_header(d), "")  # a blank cell keeps the value
+                if row.get(field_header(d), "")  # a blank cell keeps the value
+            }
+            details = {
+                column: row[label]
+                for column, label in directory.PROJECT_DETAILS.items()
+                if row.get(label, "")  # a blank or missing cell keeps the value
             }
             code, notes = row.get("Code", ""), row.get("Notes", "")
             existing = _project_by_name(session, row["Name"])
@@ -276,12 +289,13 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                     notes or existing.notes,
                     status or existing.status,
                     values,
+                    details,
                 )
                 project = existing
                 report.updated["Projects"] += 1
             else:
                 project = directory.create_project(
-                    session, None, row["Name"], code, notes, raw
+                    session, None, row["Name"], code, notes, raw, details
                 )
                 project.status = status or "active"
                 report.created["Projects"] += 1
