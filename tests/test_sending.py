@@ -9,7 +9,7 @@ from conftest import install_letters
 from docx import Document as WordDocument
 from sqlalchemy import func, select
 
-from secretary.db.models import Document
+from secretary.db.models import Document, document_contact
 from secretary.services import (
     archive,
     custom_fields,
@@ -55,10 +55,7 @@ def setup(session, smtp_server):
     project = directory.create_project(
         session, "Marina Tower", "R18", details={"client_name": "Acme"}
     )
-    authority = directory.create_authority(session, "SEWA", "PO Box 1\nSharjah")
-    contact = directory.create_contact(
-        session, authority, "Plan Drawer", "Sam Carter", "sam@x.com"
-    )
+    recipient = directory.create_recipient(session, "SEWA", "PO Box 1\nSharjah")
 
     mt = mts.create_message_type(session, "NOC", "en", "ar")
     install_letters("en", "ar")
@@ -67,7 +64,7 @@ def setup(session, smtp_server):
             session,
             template,
             "NOC - {{ project.name }}",
-            "Dear {{ contact.name }}, ref {{ ref }}",
+            "Dear {{ recipient.name }}, ref {{ ref }}",
         )
     session.commit()
 
@@ -75,8 +72,8 @@ def setup(session, smtp_server):
         project=project,
         message_type=mt,
         language="en",
-        authority=authority,
-        contacts=[contact],
+        recipient=recipient,
+        to=["sam@x.com"],
         date=TODAY,
     )
     return handler, draft
@@ -89,7 +86,7 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
     assert (doc.status, doc.error) == ("sent", "")
     assert doc.ref == "SRM/R18/001" and doc.sent_at is not None
     assert doc.subject == "NOC - Marina Tower"
-    assert doc.body == "Dear Sam Carter, ref SRM/R18/001"
+    assert doc.body == "Dear SEWA, ref SRM/R18/001"
     assert doc.params == {}
 
     (envelope,) = handler.envelopes
@@ -122,15 +119,23 @@ def test_pdf_only_archives_and_logs_without_emailing(session, setup, monkeypatch
     assert sending.send(session, draft, allow_duplicate=True).ref == "SRM/R18/002"
 
 
-def test_pdf_only_needs_no_contact_and_ignores_cc(session, setup):
+def test_pdf_only_needs_no_address_and_ignores_cc(session, setup):
     _, draft = setup
-    draft.send_email, draft.contacts, draft.cc = False, [], ["not-an-email"]
+    draft.send_email, draft.to, draft.cc = False, [], ["not-an-email"]
     doc = sending.send(session, draft)
     assert (doc.status, doc.to_addresses, doc.cc_addresses) == ("generated", [], [])
-    assert doc.authority_id == draft.authority.id and doc.contacts == []
+    assert doc.recipient_id == draft.recipient.id
     draft.send_email = True
-    with pytest.raises(ValueError, match="at least one contact"):
+    with pytest.raises(ValueError, match="at least one email address"):
         sending.send(session, draft)
+
+
+def test_pdf_only_does_not_record_the_addresses(session, setup):
+    _, draft = setup
+    draft.send_email = False
+    doc = sending.send(session, draft)
+    assert doc.to_addresses == []
+    assert session.scalar(select(func.count()).select_from(document_contact)) == 0
 
 
 def test_refs_increase_per_send_and_are_unique(session, setup):
@@ -158,8 +163,8 @@ def test_arabic_message_is_sent_as_rtl_html(session, setup):
 
 def test_invalid_draft_does_not_burn_a_ref(session, setup):
     _, draft = setup
-    draft.contacts = []
-    with pytest.raises(ValueError, match="at least one contact"):
+    draft.to = []
+    with pytest.raises(ValueError, match="at least one email address"):
         sending.send(session, draft)
     assert session.scalar(select(func.count()).select_from(Document)) == 0
     assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
@@ -192,9 +197,7 @@ def test_smtp_failure_is_logged_and_keeps_the_ref(session, setup, monkeypatch):
 
 def test_partly_refused_recipients_are_recorded_as_partial(session, setup):
     handler, draft = setup
-    draft.contacts.append(
-        directory.create_contact(session, draft.authority, "Bad", "", "bad@x.com")
-    )
+    draft.to.append("bad@x.com")
     doc = sending.send(session, draft)
     assert doc.status == "partial" and "bad@x.com" in doc.error
     assert handler.envelopes  # the others did receive it
@@ -229,7 +232,7 @@ def _letter_text(doc):
 
 def test_text_defaults_to_the_fixed_text_and_can_be_edited_per_letter(session, setup):
     _, draft = setup
-    assert sending.render(session, draft, "R1").body == "Dear Sam Carter, ref R1"
+    assert sending.render(session, draft, "R1").body == "Dear SEWA, ref R1"
     draft.body = "  typed  "
     assert sending.render(session, draft, "R1").body == "typed"
     draft.body = "   "
@@ -251,7 +254,7 @@ def test_edited_text_is_what_gets_sent_and_logged(session, setup):
 def test_the_recipient_block_is_in_the_rendered_letter(session, setup):
     _, draft = setup
     text = _letter_text(sending.send(session, draft))
-    assert "To: Plan Drawer – Sam Carter\nSEWA\nPO Box 1\nSharjah" in text
+    assert "To: SEWA\nPO Box 1\nSharjah" in text
 
 
 def test_missing_letter_template_blocks_the_send(session, setup):
@@ -264,14 +267,11 @@ def test_missing_letter_template_blocks_the_send(session, setup):
 
 def test_validation_rules(session, setup):
     _, draft = setup
-    gone = directory.create_contact(session, draft.authority, "X", "", "x@y.com")
-    gone.archived = True
-
-    bad = sending.Draft(**{**draft.__dict__, "contacts": [gone]})
-    with pytest.raises(ValueError, match="X is archived"):
+    bad = sending.Draft(**{**draft.__dict__, "to": []})
+    with pytest.raises(ValueError, match="Enter at least one email address"):
         sending.render(session, bad, "R")
-    bad = sending.Draft(**{**draft.__dict__, "contacts": []})
-    with pytest.raises(ValueError, match="at least one contact"):
+    bad = sending.Draft(**{**draft.__dict__, "to": ["sam@x.com", "nope"]})
+    with pytest.raises(ValueError, match="To: 'nope' is not a valid email address"):
         sending.render(session, bad, "R")
     bad = sending.Draft(**{**draft.__dict__, "cc": ["nope"]})
     with pytest.raises(ValueError, match="CC"):
@@ -284,110 +284,77 @@ def test_validation_rules(session, setup):
         sending.render(session, draft, "R")
 
 
-def _other_authority(session):
-    other = directory.create_authority(session, "DEWA")
-    contact = directory.create_contact(session, other, "Clerk", "Ann", "ann@x.com")
-    return other, contact
+def _other_recipient(session):
+    return directory.create_recipient(session, "DEWA")
 
 
-def test_every_chosen_contact_gets_the_email_and_the_log_names_them(session, setup):
+def test_every_address_gets_the_email_and_the_log_keeps_them(session, setup):
     handler, draft = setup
-    second = directory.create_contact(
-        session, draft.authority, "Chief", "", "chief@x.com"
-    )
-    draft.contacts.append(second)
+    draft.to = ["sam@x.com", "chief@x.com"]
     doc = sending.send(session, draft)
     assert doc.status == "sent"
     assert doc.to_addresses == ["sam@x.com", "chief@x.com"]
-    assert doc.authority.name == "SEWA"
-    assert [directory.contact_label(c) for c in doc.contacts] == [
-        "Plan Drawer – Sam Carter",
-        "Chief",
-    ]
+    assert doc.recipient.name == "SEWA"
     (envelope,) = handler.envelopes
     assert {"sam@x.com", "chief@x.com"} <= set(envelope.rcpt_tos)
+    assert session.scalar(select(func.count()).select_from(document_contact)) == 0
 
 
-def test_a_shared_mailbox_is_addressed_once(session, setup):
+def test_a_repeated_address_is_addressed_once(session, setup):
     _, draft = setup
-    shared = directory.create_contact(
-        session, draft.authority, "Deputy", "", "sam@x.com"
-    )
-    draft.contacts.append(shared)
-    doc = sending.send(session, draft)
-    assert doc.to_addresses == ["sam@x.com"]
+    draft.to = ["sam@x.com", "sam@x.com"]
+    assert sending.send(session, draft).to_addresses == ["sam@x.com"]
 
 
-def test_a_contact_without_an_email_stops_an_email_before_a_ref_is_used(session, setup):
-    handler, draft = setup
-    draft.contacts.append(directory.create_contact(session, draft.authority, "Chief"))
-    with pytest.raises(ValueError, match="Chief has no email address"):
-        sending.send(session, draft)
-    assert handler.envelopes == []
-    assert session.scalar(select(func.count()).select_from(Document)) == 0
-    assert refs.suggest_ref(session, draft.project) == "SRM/R18/001"
-
-
-def test_pdf_only_is_fine_with_a_contact_that_has_no_email(session, setup):
+def test_a_letter_may_have_no_recipient_at_all(session, setup):
     _, draft = setup
-    draft.send_email = False
-    draft.contacts = [directory.create_contact(session, draft.authority, "Chief")]
+    draft.send_email, draft.recipient, draft.to = False, None, []
     doc = sending.send(session, draft)
-    assert (doc.status, doc.to_addresses) == ("generated", [])
-    assert [c.title for c in doc.contacts] == ["Chief"]
-
-
-def test_pdf_only_may_have_no_authority_at_all(session, setup):
-    _, draft = setup
-    draft.send_email, draft.authority, draft.contacts = False, None, []
-    doc = sending.send(session, draft)
-    assert (doc.status, doc.authority_id, doc.contacts) == ("generated", None, [])
+    assert (doc.status, doc.recipient_id) == ("generated", None)
     assert "To: " in _letter_text(doc)  # the recipient fields are simply empty
     draft.send_email = True
-    with pytest.raises(ValueError, match="at least one contact"):
+    with pytest.raises(ValueError, match="at least one email address"):
         sending.render(session, draft, "R")
 
 
-def test_contacts_need_their_authority_and_it_must_be_active(session, setup):
+def test_an_archived_recipient_is_refused(session, setup):
     _, draft = setup
-    other, stranger = _other_authority(session)
-
-    bad = sending.Draft(**{**draft.__dict__, "contacts": [stranger]})
-    with pytest.raises(ValueError, match="Clerk – Ann is not a contact of SEWA"):
-        sending.render(session, bad, "R")
-    bad = sending.Draft(**{**draft.__dict__, "authority": None})
-    with pytest.raises(ValueError, match="Choose an authority first"):
-        sending.render(session, bad, "R")
+    other = _other_recipient(session)
     directory.set_archived(session, other, True)
-    bad = sending.Draft(**{**draft.__dict__, "authority": other, "contacts": []})
-    with pytest.raises(ValueError, match="'DEWA' is archived"):
+    bad = sending.Draft(**{**draft.__dict__, "recipient": other})
+    with pytest.raises(ValueError, match="The recipient 'DEWA' is archived"):
+        sending.render(session, bad, "R")
+    bad.send_email = False
+    with pytest.raises(ValueError, match="archived"):
         sending.render(session, bad, "R")
 
 
-def test_the_fingerprint_changes_with_the_authority(session, setup):
+def test_the_fingerprint_changes_with_the_recipient_and_the_addresses(session, setup):
     _, draft = setup
-    other, _ = _other_authority(session)
-    changed = sending.Draft(**{**draft.__dict__, "authority": other})
+    other = _other_recipient(session)
+    changed = sending.Draft(**{**draft.__dict__, "recipient": other})
+    assert sending.fingerprint(changed) != sending.fingerprint(draft)
+    changed = sending.Draft(**{**draft.__dict__, "to": ["other@x.com"]})
     assert sending.fingerprint(changed) != sending.fingerprint(draft)
 
 
-def test_the_same_letter_to_another_authority_is_not_a_duplicate(session, setup):
+def test_the_same_letter_to_another_recipient_is_not_a_duplicate(session, setup):
     _, draft = setup
     sending.send(session, draft)
     with pytest.raises(sending.DuplicateSendError):
         sending.send(session, draft)
-    other, _ = _other_authority(session)
-    elsewhere = sending.Draft(**{**draft.__dict__, "authority": other, "contacts": []})
+    other = _other_recipient(session)
+    elsewhere = sending.Draft(**{**draft.__dict__, "recipient": other, "to": []})
     elsewhere.send_email = False
-    assert sending.send(session, elsewhere).authority_id == other.id
+    assert sending.send(session, elsewhere).recipient_id == other.id
 
 
-def test_recent_documents_load_the_authority_and_contacts(session, setup):
+def test_recent_documents_load_the_recipient(session, setup):
     _, draft = setup
     sending.send(session, draft)
     (doc,) = sending.recent_documents(session)
-    assert doc.authority.name == "SEWA"
-    assert [c.email for c in doc.contacts] == ["sam@x.com"]
+    assert doc.recipient.name == "SEWA"
+    assert doc.to_addresses == ["sam@x.com"]
 
 
 def test_a_letter_can_be_sent_without_a_client_or_any_links(session, setup):
@@ -519,7 +486,7 @@ def test_crash_mid_send_leaves_a_complete_pending_row(session, setup, monkeypatc
     session.rollback()
     doc = session.scalars(select(Document)).one()
     assert doc.status == "pending"
-    assert doc.subject == "NOC - Marina Tower" and doc.body.startswith("Dear Sam")
+    assert doc.subject == "NOC - Marina Tower" and doc.body.startswith("Dear SEWA")
 
 
 def test_unexpected_error_keeps_the_content(session, setup, monkeypatch):
@@ -692,7 +659,7 @@ def test_html_letter_sends_without_word(session, setup, monkeypatch):
     assert doc.status == "sent"
     assert doc.docx_file.endswith(".html")
     html = archive.absolute(doc.docx_file).read_text(encoding="utf-8")
-    assert doc.ref in html and "Dear Sam Carter" in html
+    assert doc.ref in html and "Dear SEWA" in html
     assert len(handler.envelopes) == 1
 
 
@@ -707,7 +674,7 @@ def test_html_letter_needs_the_pdf_engine(session, setup, monkeypatch):
 def test_broken_email_note_does_not_burn_a_ref(session, setup, tmp_path):
     handler, draft = setup
     (tmp_path / "data" / "cover_notes.json").write_text(
-        '{"en": "Dear {{ contact.nam }}"}', encoding="utf-8"
+        '{"en": "Dear {{ recipient.nam }}"}', encoding="utf-8"
     )
     with pytest.raises(documents.RenderError, match="nam"):
         sending.send(session, draft)

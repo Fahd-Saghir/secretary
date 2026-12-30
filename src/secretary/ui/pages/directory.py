@@ -1,6 +1,6 @@
 import streamlit as st
 
-from secretary.db.models import Authority, Contact, Project
+from secretary.db.models import Project, Recipient
 from secretary.services import custom_fields, directory, transfer
 from secretary.ui.common import (
     db,
@@ -14,13 +14,12 @@ _HINT = (
     "Click a row, or use the search box, to change its details. Tick several rows "
     "to delete them all at once."
 )
-SKIPPED_SHOWN = 20
 
-st.title("Clients, projects and authorities")
+st.title("Projects and recipients")
 st.caption(
-    "Two separate lists. A project can optionally be linked to authorities, and "
-    "an authority to projects. An authority holds the contacts a letter can be "
-    "addressed to."
+    "Two separate lists. A project can optionally be linked to recipients, and "
+    "a recipient to projects. A recipient is who a letter is addressed to: a "
+    "name and an address."
 )
 show_flash()
 
@@ -115,11 +114,11 @@ def _new_project_dialog() -> None:
         notes = st.text_area("Notes")
         details = _detail_inputs("new")
         raw = {d.key: render_custom_field(d, key="new_project") for d in definitions}
-        authorities = _link_picker(
-            "Authorities (optional)",
-            directory.list_authorities(session),
+        recipients = _link_picker(
+            "Recipients (optional)",
+            directory.list_recipients(session),
             [],
-            "new_project_au",
+            "new_project_rc",
         )
         if st.button("Add project", type="primary"):
             try:
@@ -127,7 +126,7 @@ def _new_project_dialog() -> None:
                 created = directory.create_project(
                     session, name, code, notes, values, details
                 )
-                directory.set_links(created, authorities=authorities)
+                directory.set_links(created, recipients=recipients)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
@@ -136,9 +135,9 @@ def _new_project_dialog() -> None:
             st.rerun()
 
 
-@st.dialog("New authority")
-def _new_authority_dialog() -> None:
-    name = st.text_input("Authority name")
+@st.dialog("New recipient")
+def _new_recipient_dialog() -> None:
+    name = st.text_input("Recipient name")
     address = st.text_area(
         "Address lines (printed under the name in letters)",
         help="e.g. PO box, city, country - one per line",
@@ -148,17 +147,17 @@ def _new_authority_dialog() -> None:
             "Projects (optional)",
             directory.list_projects(session),
             [],
-            "new_authority_pr",
+            "new_recipient_pr",
         )
-        if st.button("Add authority", type="primary"):
+        if st.button("Add recipient", type="primary"):
             try:
-                created = directory.create_authority(session, name, address)
+                created = directory.create_recipient(session, name, address)
                 directory.set_links(created, projects=projects)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
                 return
-            flash("success", f"Authority '{created.name}' added.")
+            flash("success", f"Recipient '{created.name}' added.")
             st.rerun()
 
 
@@ -182,7 +181,7 @@ def _projects_tab(session, show_archived: bool) -> None:
                 "Code": p.code,
                 "Status": p.status,
                 "Client": p.client_name,
-                "Authorities": _names(p.authorities),
+                "Recipients": _names(p.recipients),
                 "Archived": p.archived,
                 **{
                     transfer.field_header(d): p.custom_values.get(d.key, "")
@@ -227,11 +226,11 @@ def _projects_tab(session, show_archived: bool) -> None:
             )
             for d in definitions
         }
-        authorities = _link_picker(
-            "Authorities",
-            directory.list_authorities(session, include_archived=True),
-            project.authorities,
-            f"pr_authorities_{project.id}",
+        recipients = _link_picker(
+            "Recipients",
+            directory.list_recipients(session, include_archived=True),
+            project.recipients,
+            f"pr_recipients_{project.id}",
         )
         col1, col2 = st.columns(2)
         save = col1.form_submit_button("Save project", type="primary")
@@ -242,7 +241,7 @@ def _projects_tab(session, show_archived: bool) -> None:
             directory.update_project(
                 session, project, name, code, notes, status, values, details
             )
-            directory.set_links(project, authorities=authorities)
+            directory.set_links(project, recipients=recipients)
             session.commit()
             flash("success", "Project saved.")
             st.rerun()
@@ -258,128 +257,32 @@ def _projects_tab(session, show_archived: bool) -> None:
     )
 
 
-def _keep_open(authority: Authority, show_archived: bool) -> None:
-    """flash() resets the pickers; pick the same authority again so it stays open."""
-    st.session_state[f"edit_pick_authority_{_gen()}_{show_archived}"] = authority.id
-
-
-def _edit_contact(session, contact: Contact, show_archived: bool) -> None:
-    with st.form(f"edit_contact_{contact.id}"):
-        title = st.text_input("Title (e.g. Plan Drawer)", value=contact.title)
-        name = st.text_input("Name (optional)", value=contact.name)
-        email = st.text_input("Email (optional)", value=contact.email)
-        col1, col2 = st.columns(2)
-        save = col1.form_submit_button("Save contact", type="primary")
-        toggle = col2.form_submit_button("Restore" if contact.archived else "Archive")
-    try:
-        if save:
-            directory.update_contact(session, contact, title, name, email)
-            session.commit()
-            flash("success", "Contact saved.")
-            _keep_open(contact.authority, show_archived)
-            st.rerun()
-        if toggle:
-            directory.set_archived(session, contact, not contact.archived)
-            session.commit()
-            flash("success", "Contact updated.")
-            _keep_open(contact.authority, show_archived)
-            st.rerun()
-    except ValueError as e:
-        _fail(session, e)
-
-
-def _add_contact(session, authority: Authority, show_archived: bool) -> None:
-    with st.form(f"add_contact_{authority.id}_{_gen()}"):
-        title = st.text_input("Title (e.g. Plan Drawer)")
-        name = st.text_input("Name (optional)")
-        email = st.text_input("Email (optional, needed to send a letter by email)")
-        add = st.form_submit_button("Add contact")
-    if not add:
-        return
-    try:
-        directory.create_contact(session, authority, title, name, email)
-        session.commit()
-    except ValueError as e:
-        _fail(session, e)
-        return
-    flash("success", "Contact added.")
-    _keep_open(authority, show_archived)
-    st.rerun()
-
-
-def _contacts_section(session, authority: Authority, show_archived: bool) -> None:
-    st.subheader(f"Contacts of {authority.name}")
-    contacts = directory.list_contacts(
-        session, authority, include_archived=show_archived
-    )
-    picked = []
-    if contacts:
-        event = st.dataframe(
-            [
-                {
-                    "Title": c.title,
-                    "Name": c.name,
-                    "Email": c.email,
-                    "Archived": c.archived,
-                }
-                for c in contacts
-            ],
-            hide_index=True,
-            use_container_width=True,
-            on_select="rerun",
-            selection_mode="multi-row",
-            key=f"authority_contacts_{authority.id}_{_gen()}_{show_archived}",
-        )
-        picked = [contacts[i] for i in event.selection.rows if i < len(contacts)]
-    else:
-        st.caption("No contacts yet.")
-    if len(picked) == 1:
-        _edit_contact(session, picked[0], show_archived)
-    if picked:
-        delete_selected(
-            session,
-            picked,
-            "contact",
-            directory.delete_contact,
-            key="del_contacts",
-            name_of=directory.contact_label,
-            after_flash=lambda: _keep_open(authority, show_archived),
-        )
-    _add_contact(session, authority, show_archived)
-
-
-def _authorities_tab(session, show_archived: bool) -> None:
+def _recipients_tab(session, show_archived: bool) -> None:
     head = st.columns([6, 2], vertical_alignment="bottom")
-    head[0].subheader("Authorities")
-    if head[1].button("New authority", icon=":material/add:", key="add_authority"):
-        _new_authority_dialog()
-    authorities = directory.list_authorities(session, include_archived=show_archived)
-    if not authorities:
-        st.info("No authorities yet. Press **New authority** or import an Excel file.")
+    head[0].subheader("Recipients")
+    if head[1].button("New recipient", icon=":material/add:", key="add_recipient"):
+        _new_recipient_dialog()
+    recipients = directory.list_recipients(session, include_archived=show_archived)
+    if not recipients:
+        st.info("No recipients yet. Press **New recipient** or import an Excel file.")
         return
     event = st.dataframe(
         [
             {
-                "Name": a.name,
-                "Address": a.address,
-                "Contacts": "; ".join(
-                    map(
-                        directory.contact_label,
-                        [c for c in a.contacts if show_archived or not c.archived],
-                    ),
-                ),
-                "Projects": _names(a.projects),
-                "Archived": a.archived,
+                "Name": r.name,
+                "Address": r.address,
+                "Projects": _names(r.projects),
+                "Archived": r.archived,
             }
-            for a in authorities
+            for r in recipients
         ],
         hide_index=True,
         use_container_width=True,
         on_select="rerun",
         selection_mode="multi-row",
-        key=f"authorities_table_{_gen()}_{show_archived}",
+        key=f"recipients_table_{_gen()}_{show_archived}",
     )
-    picked = _chosen(event, authorities, "authority", show_archived)
+    picked = _chosen(event, recipients, "recipient", show_archived)
     if not picked:
         st.caption(_HINT)
         return
@@ -388,62 +291,58 @@ def _authorities_tab(session, show_archived: bool) -> None:
         delete_selected(
             session,
             picked,
-            "authority",
-            directory.delete_authority,
-            key="del_authorities",
+            "recipient",
+            directory.delete_recipient,
+            key="del_recipients",
         )
         return
-    authority: Authority = picked[0]
-    st.subheader(f"Edit {authority.name}")
-    with st.form(f"edit_authority_{authority.id}"):
-        name = st.text_input("Authority name", value=authority.name)
+    recipient: Recipient = picked[0]
+    st.subheader(f"Edit {recipient.name}")
+    with st.form(f"edit_recipient_{recipient.id}"):
+        name = st.text_input("Recipient name", value=recipient.name)
         address = st.text_area(
-            "Address lines (printed under the name in letters)", value=authority.address
+            "Address lines (printed under the name in letters)", value=recipient.address
         )
         projects = _link_picker(
             "Projects",
             directory.list_projects(session, include_archived=True),
-            authority.projects,
-            f"au_projects_{authority.id}",
+            recipient.projects,
+            f"rc_projects_{recipient.id}",
         )
         col1, col2 = st.columns(2)
-        save = col1.form_submit_button("Save authority", type="primary")
-        toggle = col2.form_submit_button("Restore" if authority.archived else "Archive")
+        save = col1.form_submit_button("Save recipient", type="primary")
+        toggle = col2.form_submit_button("Restore" if recipient.archived else "Archive")
     try:
         if save:
-            directory.update_authority(session, authority, name, address)
-            directory.set_links(authority, projects=projects)
+            directory.update_recipient(session, recipient, name, address)
+            directory.set_links(recipient, projects=projects)
             session.commit()
-            flash("success", "Authority saved.")
+            flash("success", "Recipient saved.")
             st.rerun()
         if toggle:
-            directory.set_archived(session, authority, not authority.archived)
+            directory.set_archived(session, recipient, not recipient.archived)
             session.commit()
-            flash("success", "Authority updated.")
+            flash("success", "Recipient updated.")
             st.rerun()
     except ValueError as e:
         _fail(session, e)
     delete_selected(
         session,
-        [authority],
-        "authority",
-        directory.delete_authority,
-        key="del_authorities",
+        [recipient],
+        "recipient",
+        directory.delete_recipient,
+        key="del_recipients",
     )
-    _contacts_section(session, authority, show_archived)
 
 
 def _import_export_tab(session) -> None:
     st.caption(
-        "Export gives one workbook with Projects, Authorities, Authority "
-        "contacts and Message types sheets. Edit it in Excel and import it back: "
-        "rows are matched by name (a contact by authority, title and name), new "
-        "ones are added and existing ones updated. Links are written as names "
-        "separated by `;` and are only added, never removed. Nothing is deleted. "
-        "A contact row that cannot be imported is skipped and listed; for every "
-        "other sheet nothing is imported unless every row is valid. A workbook "
-        "exported by an older version (with a Contacts sheet) must be exported "
-        "again. The Clients sheet and Clients columns of older workbooks are ignored."
+        "Export gives one workbook with Projects, Recipients and Message types "
+        "sheets. Edit it in Excel and import it back: rows are matched by name, "
+        "new ones are added and existing ones updated. Links are written as names "
+        "separated by `;` and are only added, never removed. Nothing is deleted, "
+        "and nothing is imported unless every row is valid. Workbooks from older "
+        "versions still import; the old sheets that are no longer kept are ignored."
     )
     if st.button("Prepare Excel file", icon=":material/table:"):
         st.session_state["export_xlsx"] = transfer.export_workbook(session)
@@ -469,14 +368,7 @@ def _import_export_tab(session) -> None:
 
 
 def _flash_import(report: transfer.ImportReport) -> None:
-    message = " ".join([f"Imported - {report.summary()}.", *report.notes])
-    if not report.skipped:
-        flash("success", message)
-        return
-    shown = report.skipped[:SKIPPED_SHOWN]
-    if len(report.skipped) > len(shown):
-        shown.append(f"... and {len(report.skipped) - len(shown)} more")
-    flash("error", message + " These rows were skipped:\n\n- " + "\n- ".join(shown))
+    flash("success", " ".join([f"Imported - {report.summary()}.", *report.notes]))
 
 
 with db() as session:
@@ -484,17 +376,17 @@ with db() as session:
     # a key makes the page remember the open tab through reruns (without it,
     # every saved change or delete would jump back to the first tab), and only
     # the open tab is built
-    tab_projects, tab_authorities, tab_excel = st.tabs(
-        ["Projects", "Authorities", "Import / export (Excel)"],
-        key="clients_page_tab",
+    tab_projects, tab_recipients, tab_excel = st.tabs(
+        ["Projects", "Recipients", "Import / export (Excel)"],
+        key="directory_page_tab",
         on_change="rerun",
     )
     with tab_projects:
         if tab_projects.open:
             _projects_tab(session, show_archived)
-    with tab_authorities:
-        if tab_authorities.open:
-            _authorities_tab(session, show_archived)
+    with tab_recipients:
+        if tab_recipients.open:
+            _recipients_tab(session, show_archived)
     with tab_excel:
         if tab_excel.open:
             _import_export_tab(session)

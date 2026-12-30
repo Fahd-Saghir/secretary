@@ -1,7 +1,6 @@
 import streamlit as st
 
 from secretary.services import sending
-from secretary.services.directory import contact_label
 from secretary.ui.common import db, show_document_details
 
 st.title("Send log")
@@ -26,8 +25,7 @@ with db() as session:
                 "Type": d.message_type.name,
                 "Client": d.client_name,
                 "Project": d.project.name,
-                "Authority": d.authority.name if d.authority else "",
-                "Contacts": ", ".join(map(contact_label, d.contacts)),
+                "Recipient": d.recipient.name if d.recipient else "",
                 "To": ", ".join(d.to_addresses),
                 "Subject": d.subject,
                 "Status": sending.STATUS_LABELS.get(d.status, d.status),

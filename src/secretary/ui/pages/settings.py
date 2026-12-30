@@ -463,9 +463,8 @@ for code, language in mts.LANGUAGES.items():
 st.subheader("Email note")
 st.caption(
     "The email body is only this short note; the full letter is the attached PDF. "
-    "You can use `{{ contact.title }}`, `{{ contact.name }}`, `{{ authority.name }}`, "
-    "`{{ ref }}`, `{{ project.name }}` and `{{ project.client }}`. Leave empty to "
-    "restore the default."
+    "You can use `{{ recipient.name }}`, `{{ ref }}`, `{{ project.name }}` and "
+    "`{{ project.client }}`. Leave empty to restore the default."
 )
 for code, language in mts.LANGUAGES.items():
     with st.form(f"cover_{code}", border=True):

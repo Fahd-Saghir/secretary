@@ -76,14 +76,13 @@ def _fake_word(monkeypatch):
 
 @pytest.fixture
 def world(session, monkeypatch):
-    """A project with a Client text, a contact, an HTML letter and a message type."""
+    """A project with a Client text, a recipient, an HTML letter and a message type."""
     _fake_pdf(monkeypatch)
     mts.store_letter_template("en", HTML_LETTER, "html")
     project = directory.create_project(
         session, "Tower", "R18", details={"client_name": "Acme Ltd"}
     )
-    authority = directory.create_authority(session, "SEWA", "PO Box 1")
-    contact = directory.create_contact(session, authority, "Chief", "Sam", "")
+    recipient = directory.create_recipient(session, "SEWA", "PO Box 1")
     mt = mts.create_message_type(session, "NOC", "en")
     mts.update_template_texts(
         session, mt.templates[0], "NOC {{ project.name }}", "For {{ project.client }}"
@@ -93,8 +92,7 @@ def world(session, monkeypatch):
         project=project,
         message_type=mt,
         language="en",
-        authority=authority,
-        contacts=[contact],
+        recipient=recipient,
         date=TODAY,
         send_email=False,
     )
@@ -109,8 +107,8 @@ def _count_documents(session) -> int:
 
 
 def _directory_page(tab="Projects"):
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    at.session_state["clients_page_tab"] = tab
+    at = AppTest.from_file(str(PAGES / "directory.py"), default_timeout=30)
+    at.session_state["directory_page_tab"] = tab
     return at
 
 
@@ -119,17 +117,17 @@ def _seed_directory(session):
         session, "Tower", "R18", details={"client_name": "Acme Ltd"}
     )
     directory.create_project(session, "Mall", "M1")
-    authority = directory.create_authority(session, "SEWA")
-    directory.set_links(authority, projects=[project])
+    recipient = directory.create_recipient(session, "SEWA")
+    directory.set_links(recipient, projects=[project])
     session.commit()
 
 
-def test_r1_the_page_has_only_projects_authorities_and_excel_tabs(session):
+def test_r1_the_page_has_only_projects_recipients_and_excel_tabs(session):
     at = _directory_page().run()
     assert not at.exception
     assert [t.label for t in at.tabs] == [
         "Projects",
-        "Authorities",
+        "Recipients",
         "Import / export (Excel)",
     ]
 
@@ -138,7 +136,7 @@ def test_r1_no_client_picker_in_new_dialogs_edit_forms_or_tables(session):
     _seed_directory(session)
     for tab, new_button, pick in (
         ("Projects", "add_project", "edit_pick_project_0_False"),
-        ("Authorities", "add_authority", "edit_pick_authority_0_False"),
+        ("Recipients", "add_recipient", "edit_pick_recipient_0_False"),
     ):
         at = _directory_page(tab).run()
         assert "Clients" not in at.dataframe[0].value.columns
@@ -393,9 +391,7 @@ def test_r4_a_saved_email_note_with_client_name_stops_the_email_send(
     session, world, monkeypatch
 ):
     world.draft.send_email = True
-    world.draft.contacts = [
-        directory.create_contact(session, world.draft.authority, "Mail", "", "m@x.com")
-    ]
+    world.draft.to = ["m@x.com"]
     cover._path().write_text(
         json.dumps({"en": "Dear {{ client.name }}"}), encoding="utf-8"
     )
@@ -498,7 +494,7 @@ def test_r6_export_has_no_clients_sheet_or_link_columns(session):
     _seed_directory(session)
     book = load_workbook(io.BytesIO(transfer.export_workbook(session)))
     assert "Clients" not in book.sheetnames
-    for sheet in ("Projects", "Authorities"):
+    for sheet in ("Projects", "Recipients"):
         assert "Clients" not in [c.value for c in book[sheet][1]]
     assert "Client" in [c.value for c in book["Projects"][1]]
 
@@ -523,8 +519,8 @@ def test_r6_an_old_workbook_imports_its_other_rows_with_exactly_one_note(session
     tower, mall = directory.list_projects(session)[::-1]
     assert (tower.name, tower.client_name) == ("Tower", "Acme Ltd")
     assert mall.client_name == ""
-    (authority,) = directory.list_authorities(session)
-    assert [p.name for p in authority.projects] == ["Tower"]
+    (recipient,) = directory.list_recipients(session)
+    assert [p.name for p in recipient.projects] == ["Tower"]
 
 
 def test_r6_a_clients_column_alone_gives_the_note(session):
@@ -688,8 +684,13 @@ def old_engine(tmp_path):
     engine.dispose()
 
 
+def _upgrade_to_0012(engine) -> None:
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0012")
+
+
 def test_r7_projects_with_an_empty_client_get_the_first_linked_client(old_engine):
-    init_db(old_engine)
+    _upgrade_to_0012(old_engine)
     assert _rows(old_engine, "SELECT client_name FROM project ORDER BY id") == [
         ("Acme Ltd",),  # "Acme Ltd" sorts before "zeta"
         ("Typed by owner",),  # already filled: left alone
@@ -705,7 +706,7 @@ def test_r7_letters_keep_their_clients_name_and_everything_else(old_engine):
         "doc_date, params, subject, body, to_addresses, status, docx_file, "
         "pdf_file, created_at, official FROM document ORDER BY id",
     )
-    init_db(old_engine)
+    _upgrade_to_0012(old_engine)
     after = _rows(
         old_engine,
         "SELECT id, ref, message_type_id, project_id, authority_id, language, "
@@ -722,7 +723,7 @@ def test_r7_letters_keep_their_clients_name_and_everything_else(old_engine):
 
 
 def test_r7_invoice_contact_link_and_counters_are_kept(old_engine):
-    init_db(old_engine)
+    init_db(old_engine)  # all the way to the newest version
     assert _rows(old_engine, "SELECT id, document_id, amount FROM invoice") == [
         (7, 1, "5")
     ]
@@ -735,12 +736,11 @@ def test_r7_invoice_contact_link_and_counters_are_kept(old_engine):
         project = next(p for p in directory.list_projects(s) if p.code == "R1")
         assert refs.suggest_ref(s, project) == "SRM/R1/006"
         letter = s.scalars(select(Document).where(Document.id == 1)).one()
-        assert letter.client_name == "zeta" and letter.authority.name == "SEWA"
-        assert [c.name for c in letter.contacts] == ["Sam"]
+        assert letter.client_name == "zeta"
 
 
 def test_r7_the_client_tables_and_column_are_gone_and_foreign_keys_hold(old_engine):
-    init_db(old_engine)
+    _upgrade_to_0012(old_engine)
     tables = set(inspect(old_engine).get_table_names())
     assert not tables & {"client", "client_project", "client_authority"}
     columns = {c["name"] for c in inspect(old_engine).get_columns("document")}
@@ -756,7 +756,7 @@ def test_r7_the_client_tables_and_column_are_gone_and_foreign_keys_hold(old_engi
 
 def test_r7_start_up_makes_a_backup_first(old_engine, tmp_path):
     init_db(old_engine)
-    backup = tmp_path / "old.db.before-0012.bak"
+    backup = tmp_path / "old.db.before-0013.bak"
     assert backup.exists()
     copy = make_engine(backup)
     assert _rows(copy, "SELECT count(*) FROM client") == [(3,)]
@@ -781,7 +781,7 @@ def test_r7_a_failure_inside_the_upgrade_leaves_the_old_database_intact(old_engi
     with old_engine.begin() as conn:  # after the cause is removed a retry works
         _sql(conn, "DROP TABLE blocker")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0012",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0013",)]
 
 
 def test_r7_going_back_is_not_supported(old_engine):

@@ -18,7 +18,7 @@ A PR number or branch (default: the current branch's open PR). Get facts with `g
 
 3. **Check PRD conformance.** For every PRD section the diff touches (7.1-7.9, 8), verify the code matches. Standing rules to enforce:
    - Each message type has one required language and at most one optional second language (English/Arabic), each with its own docx template, subject and body.
-   - Standard parameters are always available (project, contact(s), date, ref, subject, body); custom params are defined in-app per message type; amount lives in the body as a custom number field.
+   - Standard parameters are always available (project, recipient, date, ref, subject, body); custom params are defined in-app per message type; amount lives in the body as a custom number field.
    - Reference number has **no preset format** until the user supplies it (7.6, section 9). Flag any hard-coded format as a violation; a pluggable mechanism is fine.
    - Real templates are deferred. Only fake samples under `examples/` may be committed.
    - Invoice tracking maps a number field (amount) and an optional date field (due date).

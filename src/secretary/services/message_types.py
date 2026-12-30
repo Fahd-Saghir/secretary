@@ -14,13 +14,7 @@ from docx import Document
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from secretary.db.models import (
-    Authority,
-    Contact,
-    MessageTemplate,
-    MessageType,
-    Project,
-)
+from secretary.db.models import MessageTemplate, MessageType, Project, Recipient
 from secretary.db.session import data_dir
 from secretary.services import custom_fields, documents, letter_style, variables
 from secretary.services.directory import find_duplicate, valid_email
@@ -283,7 +277,7 @@ def _sample_context(
     subject: str = "",
     body: str = "",
 ) -> dict:
-    """Fake project, authority and contact for test renders."""
+    """Fake project and recipient for test renders."""
     params = (
         {"amount": "1000", "due_date": dt.date.today().isoformat()} if invoice else {}
     )
@@ -305,14 +299,13 @@ def _sample_context(
             engineer3_email="engineer3@example.com",
             custom_values=project_values,
         ),
-        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
+        Recipient(name="Sample Recipient", address="PO Box 1\nSample City"),
         dt.date.today(),
         "SAMPLE-0001",
         subject,
         body,
         params,
         language,
-        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
     )
 
 

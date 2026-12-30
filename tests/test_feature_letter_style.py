@@ -107,8 +107,7 @@ def test_r1_every_required_variable_has_a_row():
     wanted = {
         "ref", "date", "date_long", "date_iso", "subject", "body", "official",
         "project.client", "project.name", "project.code", "project.notes",
-        "authority.name", "authority.address", "contact.title", "contact.name",
-        "contact.email", "contacts", "recipient", "amount", "due_date",
+        "recipient.name", "recipient.address", "recipient", "amount", "due_date",
     }  # fmt: skip
     assert wanted <= names
     for v in variables.VARIABLES:
@@ -127,10 +126,10 @@ def test_r1_custom_project_fields_are_listed_with_their_label():
 
 def test_r1_search_filters_rows_and_can_find_nothing():
     rows = variables.reference_rows([])
-    found = variables.search(rows, " CONTACT ")
-    assert found and all("contact" in r["Variable"].lower() or
-                         "contact" in r["What it prints"].lower() or
-                         "contact" in r["Example"].lower() for r in found)  # fmt: skip
+    found = variables.search(rows, " RECIPIENT ")
+    assert found and all("recipient" in r["Variable"].lower() or
+                         "recipient" in r["What it prints"].lower() or
+                         "recipient" in r["Example"].lower() for r in found)  # fmt: skip
     assert variables.search(rows, "zzz") == []
     assert variables.search(rows, "") == rows
 
@@ -724,18 +723,17 @@ def test_r4_a_sent_letter_does_not_change_when_the_style_changes(
     fake_pdf_engine(monkeypatch)
     mts.store_letter_template("en", HTML_LETTER.encode(), "html")
     project = directory.create_project(session, "Tower", "R18")
-    authority = directory.create_authority(session, "SEWA", "PO Box 1")
-    contact = directory.create_contact(session, authority, "Planner", "Sam", "")
+    recipient = directory.create_recipient(session, "SEWA", "PO Box 1")
     mt = mts.create_message_type(session, "NOC", "en")
     mts.update_template_texts(
-        session, mt.templates[0], "NOC", "Dear {{ contact.name }}"
+        session, mt.templates[0], "NOC", "Dear {{ recipient.name }}"
     )
     session.commit()
 
     def make():
         draft = sending.Draft(
             project=project, message_type=mt, language="en",
-            authority=authority, contacts=[contact], date=TODAY, send_email=False,
+            recipient=recipient, date=TODAY, send_email=False,
         )  # fmt: skip
         return sending.send(session, draft, allow_duplicate=True)
 
@@ -780,7 +778,7 @@ def test_r4_a_stamp_that_no_longer_fits_stops_before_a_ref_is_used(
     session.commit()
     draft = sending.Draft(
         project=project, message_type=mt, language="en",
-        contacts=[], date=TODAY, send_email=False,
+        date=TODAY, send_email=False,
     )  # fmt: skip
     with pytest.raises(documents.RenderError, match="outside the page"):
         sending.send(session, draft)
@@ -874,7 +872,7 @@ def test_ui_r1_settings_and_message_types_show_the_same_table():
     for name, key in (("settings", "settings_vars"), ("message_types", "mt_vars")):
         at = AppTest.from_file(str(PAGES / f"{name}.py"), default_timeout=60).run()
         assert not at.exception
-        assert "{{ authority.address }}" in str(at.dataframe[-1].value)
+        assert "{{ recipient.address }}" in str(at.dataframe[-1].value)
         assert any(b.label == "Download as Excel" for b in at.get("download_button"))
         at.text_input(key=f"{key}_search").set_value("zzz").run()
         assert any("No variable matches" in i.value for i in at.info)
@@ -974,8 +972,7 @@ def test_ui_r2_send_page_hides_the_switch_caption_with_an_app_stamp():
     init_db(engine)
     with session_scope(engine) as s:
         directory.create_project(s, "Tower", "R18")
-        authority = directory.create_authority(s, "SEWA", "PO Box 1")
-        directory.create_contact(s, authority, "Planner", "Sam", "sam@x.com")
+        directory.create_recipient(s, "SEWA", "PO Box 1")
         mt = mts.create_message_type(s, "NOC", "en")
         mts.update_template_texts(s, mt.templates[0], "NOC", "Text")
         letter_style.save_style(s, "en", stamp_style(), mts.letter_path("en"))
@@ -984,7 +981,7 @@ def test_ui_r2_send_page_hides_the_switch_caption_with_an_app_stamp():
 
     def captions() -> str:
         at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=60).run()
-        at.selectbox(key="send_authority").select(1).run()
+        at.selectbox(key="send_recipient").select(1).run()
         assert not at.exception
         return " ".join(c.value for c in at.caption)
 

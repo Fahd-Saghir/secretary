@@ -25,15 +25,15 @@ class Base(DeclarativeBase):
     pass
 
 
-# Projects and authorities are independent records; this table holds the
-# optional links between them (any project can be linked to any authority).
-project_authority = Table(
-    "project_authority",
+# Projects and recipients are independent records; this table holds the
+# optional links between them (any project can be linked to any recipient).
+project_recipient = Table(
+    "project_recipient",
     Base.metadata,
     Column("project_id", ForeignKey("project.id"), primary_key=True),
-    Column("authority_id", ForeignKey("authority.id"), primary_key=True),
+    Column("recipient_id", ForeignKey("recipient.id"), primary_key=True),
 )
-# Which contacts a letter was addressed to.
+# Which contacts an older letter was addressed to (hidden data, no longer used).
 document_contact = Table(
     "document_contact",
     Base.metadata,
@@ -42,44 +42,39 @@ document_contact = Table(
 )
 
 
-class Authority(Base):
-    """An organisation letters are written to; its contacts are the people
-    (or roles) inside it."""
+class Recipient(Base):
+    """Who letters are addressed to: a name and an address."""
 
-    __tablename__ = "authority"
+    __tablename__ = "recipient"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200), unique=True)
-    # Lines printed under the authority's name in a letter.
+    # Lines printed under the recipient's name in a letter.
     address: Mapped[str] = mapped_column(Text, default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
     projects: Mapped[list[Project]] = relationship(
-        secondary=project_authority, back_populates="authorities"
+        secondary=project_recipient, back_populates="recipients"
     )
-    contacts: Mapped[list[Contact]] = relationship(
-        back_populates="authority",
-        cascade="all, delete-orphan",
-        order_by="Contact.id",
-    )
+    # Hidden data from older versions: kept only so that deleting an unused
+    # recipient also removes its contact rows.
+    contacts: Mapped[list[Contact]] = relationship(cascade="all, delete-orphan")
 
 
 class Contact(Base):
-    """A role (and optionally a person) inside an authority. Only the title is
-    required; the email is needed only to send a letter by email."""
+    """Hidden data from older versions: a role (and person) inside a recipient
+    (then called an authority). It is no longer shown or changed."""
 
     __tablename__ = "contact"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    authority_id: Mapped[int] = mapped_column(ForeignKey("authority.id"), index=True)
+    authority_id: Mapped[int] = mapped_column(ForeignKey("recipient.id"), index=True)
     name: Mapped[str] = mapped_column(String(200), default="")
     title: Mapped[str] = mapped_column(String(200))
     email: Mapped[str] = mapped_column(String(320), default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
-
-    authority: Mapped[Authority] = relationship(back_populates="contacts")
 
 
 class Project(Base):
@@ -102,8 +97,8 @@ class Project(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    authorities: Mapped[list[Authority]] = relationship(
-        secondary=project_authority, back_populates="projects"
+    recipients: Mapped[list[Recipient]] = relationship(
+        secondary=project_recipient, back_populates="projects"
     )
 
 
@@ -198,7 +193,7 @@ class Document(Base):
     __table_args__ = (
         Index("ix_document_project", "project_id", "created_at"),
         Index("ix_document_created", "created_at"),
-        Index("ix_document_authority", "authority_id"),
+        Index("ix_document_recipient", "recipient_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -208,9 +203,9 @@ class Document(Base):
     # project do not change what the logs show. Display only, never edited.
     client_name: Mapped[str] = mapped_column(String(200), default="")
     project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
-    # The authority the letter was addressed to; a PDF-only letter may have none.
-    authority_id: Mapped[int | None] = mapped_column(
-        ForeignKey("authority.id"), default=None
+    # The recipient the letter was addressed to; a letter may have none.
+    recipient_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recipient.id"), default=None
     )
     language: Mapped[str] = mapped_column(String(10))
     doc_date: Mapped[dt.date]
@@ -235,10 +230,7 @@ class Document(Base):
 
     message_type: Mapped[MessageType] = relationship()
     project: Mapped[Project] = relationship()
-    authority: Mapped[Authority | None] = relationship()
-    contacts: Mapped[list[Contact]] = relationship(
-        secondary=document_contact, order_by="Contact.id"
-    )
+    recipient: Mapped[Recipient | None] = relationship()
 
 
 class Invoice(Base):

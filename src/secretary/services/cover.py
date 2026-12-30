@@ -6,17 +6,17 @@ import datetime as dt
 import json
 from collections import defaultdict
 
-from secretary.db.models import Authority, Contact, Project
+from secretary.db.models import Project, Recipient
 from secretary.db.session import data_dir
 from secretary.services import documents, variables
 
 DEFAULTS = {
     "en": (
-        "Dear {{ contact.name or contact.title }},\n\n"
+        "Dear {{ recipient.name }},\n\n"
         "Please find attached letter {{ ref }} regarding {{ project.name }}."
     ),
     "ar": (
-        "السيد / {{ contact.name or contact.title }} المحترم،\n\n"
+        "السادة / {{ recipient.name }} المحترمين،\n\n"
         "تحية طيبة وبعد،\n"
         "نرفق لكم الكتاب رقم {{ ref }} بخصوص المشروع {{ project.name }}.\n\n"
         "وتفضلوا بقبول فائق الاحترام والتقدير."
@@ -52,20 +52,19 @@ def _sample_context(language: str) -> dict:
             client_name="Sample Client Co.",
             custom_values={},
         ),
-        [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
+        Recipient(name="Sample Recipient", address="PO Box 1\nSample City"),
         dt.date.today(),
         "SRM/SP-01/001",
         "",
         "",
         {},
         language,
-        authority=Authority(name="Sample Authority", address="PO Box 1\nSample City"),
     )
 
 
 def save_cover_note(language: str, text: str) -> None:
     """Empty text restores the default. Bad placeholders are rejected, including
-    a misspelt part such as {{ contact.nam }}."""
+    a misspelt part such as {{ recipient.nam }}."""
     text = text.strip()
     if text:
         allowed = variables.allowed_names("note", invoice=False)

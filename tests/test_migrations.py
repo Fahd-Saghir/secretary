@@ -387,7 +387,7 @@ def test_upgrade_0009_cuts_a_long_name_to_fit_the_suffix(tmp_path):
                 "0, '2026-01-01')",
             )
     with engine.begin() as conn:
-        command.upgrade(alembic_config(conn), "head")
+        command.upgrade(alembic_config(conn), "0012")
     with engine.connect() as conn:
         names = [
             r[0] for r in conn.execute(text("SELECT name FROM authority ORDER BY id"))
@@ -411,4 +411,40 @@ def test_upgrade_0009_on_an_empty_database(tmp_path):
         }
         assert {"authority", "document_contact", "client_authority"} <= tables
         assert conn.execute(text("SELECT count(*) FROM authority")).scalar() == 0
+    engine.dispose()
+
+
+def test_upgrade_0009_blank_roles_arabic_names_and_archive_flags(tmp_path):
+    engine = make_engine(tmp_path / "old.db")
+    rows = [
+        (1, "Sam Carter", "Engineer", 0),
+        (2, "Sam Carter", "", 1),
+        (3, "Sam Carter", "   ", 0),
+        (4, "سام", "مهندس", 0),
+    ]
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0008")
+        for cid, name, role, archived in rows:
+            _insert(
+                conn,
+                "INSERT INTO contact (id, name, email, role, language, archived, "
+                f"created_at) VALUES ({cid}, '{name}', 's{cid}@x.com', '{role}', "
+                f"'en', {archived}, '2026-01-01')",
+            )
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0012")
+    with engine.connect() as conn:
+        authorities = conn.execute(
+            text("SELECT name, archived FROM authority ORDER BY id")
+        ).all()
+        titles = [
+            r[0] for r in conn.execute(text("SELECT title FROM contact ORDER BY id"))
+        ]
+    assert [tuple(r) for r in authorities] == [
+        ("Sam Carter", 0),
+        ("Sam Carter (2)", 1),
+        ("Sam Carter (3)", 0),
+        ("سام", 0),
+    ]
+    assert titles == ["Engineer", "Contact", "Contact", "مهندس"]
     engine.dispose()

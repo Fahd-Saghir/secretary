@@ -1,5 +1,6 @@
-"""The send screen end to end, with a fake SMTP server and no real Word."""
+"""The Create a letter screen end to end, with no real Word."""
 
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -12,18 +13,15 @@ from streamlit.testing.v1 import AppTest
 import secretary.ui
 from secretary.db import init_db, make_engine, session_scope
 from secretary.db.models import Document
-from secretary.services import archive, directory, documents, smtp
+from secretary.services import archive, directory, documents
 from secretary.services import message_types as mts
-from secretary.services.settings import SmtpSettings, save_smtp
 
 PAGES = Path(secretary.ui.__file__).parent / "pages"
 
 
-def _build(tmp_path, monkeypatch, smtp_server, invoice):
-    handler, port = smtp_server
+def _build(tmp_path, monkeypatch, invoice):
     monkeypatch.setenv("SECRETARY_DATA_DIR", str(tmp_path))
     st.cache_resource.clear()
-    monkeypatch.setattr(smtp, "get_password", lambda login: "pw")
     monkeypatch.setattr(documents, "word_available", lambda: True)
     monkeypatch.setattr(
         documents,
@@ -34,57 +32,33 @@ def _build(tmp_path, monkeypatch, smtp_server, invoice):
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
-        save_smtp(
-            s,
-            SmtpSettings(
-                host="127.0.0.1",
-                port=port,
-                security="none",
-                sender_address="me@test.com",
-                bcc_address="archive@test.com",
-            ),
-        )
         directory.create_project(s, "Tower", "R18", details={"client_name": "Acme"})
-        authority = directory.create_authority(s, "SEWA", "PO Box 1")
-        directory.create_contact(s, authority, "Plan Drawer", "Sam Carter", "sam@x.com")
+        directory.create_recipient(s, "SEWA", "PO Box 1")
         mt = mts.create_message_type(s, "NOC", "en", tracked_as_invoice=invoice)
         mts.update_template_texts(
-            s, mt.templates[0], "NOC {{ project.name }}", "Dear {{ contact.name }}"
+            s, mt.templates[0], "NOC {{ project.name }}", "Dear {{ recipient.name }}"
         )
     engine.dispose()
-    return handler
 
 
 @pytest.fixture
-def app_data(tmp_path, monkeypatch, smtp_server):
-    handler = _build(tmp_path, monkeypatch, smtp_server, invoice=True)
-    yield handler, tmp_path
+def app_data(tmp_path, monkeypatch):
+    _build(tmp_path, monkeypatch, invoice=True)
+    yield tmp_path
     st.cache_resource.clear()
 
 
 @pytest.fixture
-def plain_data(tmp_path, monkeypatch, smtp_server):
-    handler = _build(tmp_path, monkeypatch, smtp_server, invoice=False)
-    yield handler, tmp_path
+def plain_data(tmp_path, monkeypatch):
+    _build(tmp_path, monkeypatch, invoice=False)
+    yield tmp_path
     st.cache_resource.clear()
 
 
-def _choose(at, authority=1, *contacts):
-    """Pick the authority, then its contacts, as a user would."""
-    at.selectbox(key="send_authority").select(authority).run()
-    for contact in contacts:
-        at.multiselect(key="send_contacts").select(contact)
-    at.run()
+def _choose(at, recipient=1):
+    """Pick the recipient, as a user would."""
+    at.selectbox(key="send_recipient").select(recipient).run()
     assert not at.exception
-
-
-def _confirm_and_send(at, handler):
-    """Send email asks for confirmation first; nothing goes out until it is given."""
-    next(b for b in at.button if b.label == "Send email").click().run()
-    assert not at.exception and not at.error
-    assert handler.envelopes == []
-    assert any("Yes, send now" == b.label for b in at.button)
-    return next(b for b in at.button if b.label == "Yes, send now").click().run()
 
 
 def _editor_args(at) -> dict:
@@ -92,35 +66,52 @@ def _editor_args(at) -> dict:
     return json.loads(at.get("component_instance")[0].proto.json_args)
 
 
-def _send_once(handler):
+def _create_once():
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
 
-    _choose(at, 1, 1)  # SEWA, then Sam (contact id 1)
+    _choose(at)
     assert any("Enter the invoice amount" in i.value for i in at.info)
 
     at.text_input(key="amount0_1").input("1,500")
     at.run()
     assert not at.exception
-    assert "Dear Sam Carter" in _editor_args(at)["html"]
+    assert "Dear SEWA" in _editor_args(at)["html"]
     assert (
         next(t for t in at.text_input if t.label == "Subject line").value == "NOC Tower"
     )
 
-    _confirm_and_send(at, handler)
+    next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
-    assert len(handler.envelopes) == 1
 
 
-def test_send_screen_end_to_end(app_data):
-    handler, _ = app_data
-    _send_once(handler)
+def test_create_screen_end_to_end(app_data):
+    _create_once()
     engine = make_engine()
     with session_scope(engine) as s:
+        doc = s.scalars(select(Document)).one()
         assert s.scalar(select(func.count()).select_from(Document)) == 1
-        assert s.scalars(select(Document)).one().params["amount"] == "1500"
+        assert doc.params["amount"] == "1500"
+        assert (doc.status, doc.to_addresses, doc.recipient.name) == (
+            "generated",
+            [],
+            "SEWA",
+        )
     engine.dispose()
+
+
+def test_the_page_offers_only_to_create_the_pdf(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    assert not at.exception
+    assert "What do you want to do?" not in [r.label for r in at.radio]
+    assert not at.multiselect
+    assert not [t for t in at.text_input if t.label.startswith("CC")]
+    buttons = [b.label for b in at.button]
+    assert "Create PDF" in buttons
+    assert not {"Send email", "Yes, send now"} & set(buttons)
+    assert [s.label for s in at.selectbox if s.key == "send_recipient"] == ["Recipient"]
+    assert any("confirmed when you press Create PDF" in c.value for c in at.caption)
 
 
 def test_invoice_type_shows_amount_and_due_date_inputs(app_data):
@@ -130,63 +121,56 @@ def test_invoice_type_shows_amount_and_due_date_inputs(app_data):
     assert any(d.label.startswith("Due date") for d in at.date_input)
 
 
-def test_bad_invoice_amount_is_explained_not_sent(app_data):
-    handler, _ = app_data
+def test_bad_invoice_amount_is_explained_nothing_is_created(app_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
+    _choose(at)
     at.text_input(key="amount0_1").input("-3")
     at.run()
     assert not at.exception
     assert any("more than zero" in i.value for i in at.info)
-    assert not [b for b in at.button if b.label == "Send email"]  # page stops before it
-    assert handler.envelopes == []
+    assert not [b for b in at.button if b.label == "Create PDF"]  # page stops before it
 
 
 def test_plain_type_has_no_amount_input(plain_data):
-    handler, _ = plain_data
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
+    _choose(at)
     assert not [t for t in at.text_input if t.label == "Amount"]
     assert len(at.date_input) == 1  # only the letter date
-    _confirm_and_send(at, handler)
+    next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
     assert any("Reference SRM/R18/001" in s.value for s in at.success)
-    assert len(handler.envelopes) == 1
 
 
-def test_cancelling_the_confirmation_sends_nothing(plain_data):
-    handler, _ = plain_data
-    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
-    next(b for b in at.button if b.label == "Send email").click().run()
-    shown = " ".join(m.value for m in at.markdown)
-    assert "SEWA" in shown and "SRM/R18/001" in shown
-    assert "Plan Drawer – Sam Carter <sam@x.com>" in shown.replace("\\", "")
-    next(b for b in at.button if b.label == "Cancel").click().run()
-    assert not at.exception
-    assert not [b for b in at.button if b.label == "Yes, send now"]
-    assert handler.envelopes == []
-
-
-def test_only_create_the_pdf_archives_it_without_emailing(plain_data):
-    handler, _ = plain_data
+def test_create_pdf_archives_it_and_offers_the_download(plain_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
-    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
-        "Only create the PDF"
-    )
-    at.run()
-    assert not [b for b in at.button if b.label == "Send email"]
-    assert not [t for t in at.text_input if t.label.startswith("CC")]
     next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
     assert any("PDF created and archived" in s.value for s in at.success)
     assert any(d.label == "Download the PDF" for d in at.get("download_button"))
-    assert handler.envelopes == []
     engine = make_engine()
     with session_scope(engine) as s:
         doc = s.scalars(select(Document)).one()
-        assert (doc.status, doc.ref) == ("generated", "SRM/R18/001")
+        assert (doc.status, doc.ref, doc.to_addresses) == (
+            "generated",
+            "SRM/R18/001",
+            [],
+        )
+        assert doc.recipient_id is None  # the recipient is optional
+    engine.dispose()
+
+
+def test_a_second_identical_click_is_stopped_and_can_be_confirmed(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert any("identical message" in e.value for e in at.error)
+    next(c for c in at.checkbox if c.label == "Create it again anyway").check().run()
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    assert not at.exception
+    engine = make_engine()
+    with session_scope(engine) as s:
+        assert s.scalar(select(func.count()).select_from(Document)) == 1 + 1
     engine.dispose()
 
 
@@ -197,25 +181,53 @@ def test_not_ready_type_is_explained(app_data):
     assert any("not ready" in w.value for w in at.warning)
 
 
-def test_send_log_shows_the_sent_message(app_data):
-    handler, _ = app_data
-    _send_once(handler)
-    at = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
-    assert not at.exception
-    row = at.dataframe[0].value.iloc[0]
+def _add_old_sent_letter():
+    """A letter emailed by an older version: it has addresses, and no recipient."""
+    engine = make_engine()
+    with session_scope(engine) as s:
+        mt = mts.list_message_types(s)[0]
+        project = directory.list_projects(s)[0]
+        s.add(
+            Document(
+                ref="OLD/1",
+                message_type_id=mt.id,
+                project_id=project.id,
+                language="en",
+                doc_date=dt.date(2030, 1, 1),  # the newest, so it is the open one
+                to_addresses=["old@x.com", "older@x.com"],
+                subject="Old letter",
+                status="sent",
+            )
+        )
+    engine.dispose()
+
+
+def test_send_log_shows_a_created_letter_with_its_recipient(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    _choose(at)
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    log = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
+    assert not log.exception
+    row = log.dataframe[0].value.iloc[0]
     assert row["Ref"] == "SRM/R18/001"
-    assert (row["Authority"], row["Contacts"], row["To"]) == (
-        "SEWA",
-        "Plan Drawer – Sam Carter",
-        "sam@x.com",
-    )
-    shown = " ".join(m.value for m in at.markdown)
-    assert "SEWA" in shown and "Plan Drawer – Sam Carter" in shown
+    assert (row["Recipient"], row["To"]) == ("SEWA", "")
+    assert "Contacts" not in log.dataframe[0].value.columns
+    shown = " ".join(m.value for m in log.markdown)
+    assert "**Recipient:** SEWA" in shown and "Contacts" not in shown
+
+
+def test_send_log_still_shows_the_addresses_of_an_old_emailed_letter(plain_data):
+    _add_old_sent_letter()
+    log = AppTest.from_file(str(PAGES / "send_log.py"), default_timeout=30).run()
+    assert not log.exception
+    row = log.dataframe[0].value.iloc[0]
+    assert (row["Recipient"], row["To"]) == ("", "old@x.com, older@x.com")
+    assert row["Status"] == "Sent"
+    assert any("old@x.com, older@x.com" in m.value for m in log.markdown)
 
 
 def test_invoice_dashboard_and_marking_paid(app_data):
-    handler, _ = app_data
-    _send_once(handler)
+    _create_once()
     at = AppTest.from_file(str(PAGES / "invoices.py"), default_timeout=30).run()
     assert not at.exception
     assert at.dataframe[0].value.iloc[0]["Amount"] == "1,500.00"
@@ -227,124 +239,54 @@ def test_invoice_dashboard_and_marking_paid(app_data):
     assert at.metric[0].value == "0.00"
 
 
-def _add_authority_with_a_contact(name="DEWA"):
+def test_any_recipient_can_be_written_to_about_any_project(plain_data):
+    """The project does not limit which recipient can be written to."""
     engine = make_engine()
     with session_scope(engine) as s:
-        other = directory.create_authority(s, name, "PO Box 2")
-        directory.create_contact(s, other, "Clerk", "Lina Hart", "lina@y.com")  # id 2
-        directory.create_contact(s, other, "Chief")  # id 3: no email
-        directory.create_contact(s, other, "Retired", "", "old@y.com")  # id 4
-        directory.set_archived(s, s.get(directory.Contact, 4), True)
+        directory.create_recipient(s, "DEWA", "PO Box 2")
     engine.dispose()
-
-
-def test_any_authority_can_be_written_to_about_any_project(plain_data):
-    """The project does not limit which authority can be written to."""
-    handler, _ = plain_data
-    _add_authority_with_a_contact()
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not at.exception
     assert at.title[0].value == "Create a letter"
-    assert at.selectbox(key="send_authority").value is None
-    assert at.multiselect(key="send_contacts").disabled  # nothing to pick yet
-    _choose(at, 2, 2)  # DEWA's Lina
-    _confirm_and_send(at, handler)
+    assert at.selectbox(key="send_recipient").value is None
+    _choose(at, 2)
+    next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.error
-    assert len(handler.envelopes) == 1
-    assert "lina@y.com" in handler.envelopes[0].rcpt_tos
     engine = make_engine()
     with session_scope(engine) as s:
         doc = s.scalars(select(Document)).one()
         assert doc.client_name == "Acme"  # the project's Client at the time
-        assert (doc.authority.name, [c.title for c in doc.contacts]) == (
-            "DEWA",
-            ["Clerk"],
-        )
+        assert doc.recipient.name == "DEWA"
     engine.dispose()
     # the page no longer offers a client
     at2 = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
     assert not [b for b in at2.selectbox if "Client" in b.label]
 
 
-def test_the_contact_choice_lists_only_that_authoritys_active_contacts(plain_data):
-    _add_authority_with_a_contact()
+def test_quick_add_creates_a_recipient_and_selects_it(plain_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    at.selectbox(key="send_authority").select(2).run()
-    contacts = at.multiselect(key="send_contacts")
-    assert contacts.options == ["Clerk – Lina Hart", "Chief"]  # not Retired, not Sam
-    at.selectbox(key="send_authority").select(1).run()
-    assert at.multiselect(key="send_contacts").options == ["Plan Drawer – Sam Carter"]
-
-
-def test_changing_the_authority_clears_the_chosen_contacts(plain_data):
-    _add_authority_with_a_contact()
-    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
-    assert at.multiselect(key="send_contacts").value == [1]
-    at.selectbox(key="send_authority").select(2).run()
-    assert not at.exception
-    assert at.multiselect(key="send_contacts").value == []
-
-
-def test_an_email_needs_a_contact_and_every_contact_needs_an_email(plain_data):
-    handler, _ = plain_data
-    _add_authority_with_a_contact()
-    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    assert any("Choose at least one contact." in i.value for i in at.info)
-    _choose(at, 2, 3)  # Chief has no email address
-    assert any("Chief has no email address" in i.value for i in at.info)
-    assert not [b for b in at.button if b.label == "Send email"]
-    assert handler.envelopes == []
+    next(t for t in at.text_input if t.label == "Recipient name").input("Fire Dept")
+    next(a for a in at.text_area if a.label == "Address (optional)").input("PO Box 3")
+    next(b for b in at.button if b.label == "Add recipient").click().run()
+    assert not at.exception and not at.error
+    assert at.selectbox(key="send_recipient").value == 2
     engine = make_engine()
     with session_scope(engine) as s:
-        assert s.scalar(select(func.count()).select_from(Document)) == 0
+        assert [(r.name, r.address) for r in directory.list_recipients(s)] == [
+            ("Fire Dept", "PO Box 3"),
+            ("SEWA", "PO Box 1"),
+        ]
     engine.dispose()
 
 
-def test_a_pdf_can_be_made_for_a_contact_without_an_email(plain_data):
-    _add_authority_with_a_contact()
+def test_quick_add_of_an_existing_recipient_is_refused(plain_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
-        "Only create the PDF"
-    )
-    at.run()
-    _choose(at, 2, 3)
-    next(b for b in at.button if b.label == "Create PDF").click().run()
-    assert not at.exception and not at.error
+    next(t for t in at.text_input if t.label == "Recipient name").input("sewa")
+    next(b for b in at.button if b.label == "Add recipient").click().run()
+    assert any("already exists" in e.value for e in at.error)
     engine = make_engine()
     with session_scope(engine) as s:
-        doc = s.scalars(select(Document)).one()
-        assert (doc.status, doc.to_addresses) == ("generated", [])
-        assert [c.title for c in doc.contacts] == ["Chief"]
-    engine.dispose()
-
-
-def test_quick_add_creates_an_authority_with_a_contact_and_selects_them(plain_data):
-    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-
-    def fill(label, value):
-        next(t for t in at.text_input if t.label == label).input(value)
-
-    fill("Authority name", "Fire Dept")
-    fill("Contact title (e.g. Plan Drawer)", "Inspector")
-    fill("Contact name (optional)", "Omar")
-    fill("Contact email (optional)", "omar@f.com")
-    next(b for b in at.button if b.label == "Add authority").click().run()
-    assert not at.exception and not at.error
-    assert at.selectbox(key="send_authority").value == 2
-    assert at.multiselect(key="send_contacts").value == [2]
-    assert at.multiselect(key="send_contacts").options == ["Inspector – Omar"]
-
-
-def test_quick_add_with_a_half_filled_contact_saves_nothing(plain_data):
-    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    next(t for t in at.text_input if t.label == "Authority name").input("Fire Dept")
-    next(t for t in at.text_input if t.label == "Contact name (optional)").input("Omar")
-    next(b for b in at.button if b.label == "Add authority").click().run()
-    assert any("Title is required" in e.value for e in at.error)
-    engine = make_engine()
-    with session_scope(engine) as s:
-        assert [a.name for a in directory.list_authorities(s)] == ["SEWA"]
+        assert [r.name for r in directory.list_recipients(s)] == ["SEWA"]
     engine.dispose()
 
 
@@ -353,7 +295,7 @@ WORD = "Download the Word file to edit"
 
 def test_preview_offers_the_word_file_for_editing(plain_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
+    _choose(at)
     assert not [d for d in at.get("download_button") if d.label == WORD]  # not yet
     next(b for b in at.button if b.label == "Preview PDF").click().run()
     assert not at.exception and not at.error
@@ -362,10 +304,6 @@ def test_preview_offers_the_word_file_for_editing(plain_data):
 
 def test_created_pdf_comes_with_a_word_file(plain_data):
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
-        "Only create the PDF"
-    )
-    at.run()
     next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
     labels = [d.label for d in at.get("download_button")]
@@ -387,11 +325,7 @@ def test_html_letter_gets_a_word_copy_in_preview_and_send_log(plain_data, monkey
         lambda html, pdf: (Path(pdf).write_bytes(b"%PDF"), Path(pdf))[1],
     )
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
-        "Only create the PDF"
-    )
-    at.run()
-    _choose(at, 1, 1)
+    _choose(at)
     next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
     assert any(d.label == WORD for d in at.get("download_button"))
@@ -424,11 +358,7 @@ def _create_pdf(at, editor_returns, monkeypatch):
     monkeypatch.setattr(
         editor, "letter_editor", lambda html, **kw: editor_returns(html)
     )
-    next(r for r in at.radio if r.label == "What do you want to do?").set_value(
-        "Only create the PDF"
-    )
-    at.run()
-    _choose(at, 1, 1)
+    _choose(at)
     next(b for b in at.button if b.label == "Create PDF").click().run()
     assert not at.exception and not at.error
 
@@ -451,7 +381,7 @@ def test_text_edited_on_the_page_is_what_the_letter_contains(plain_data, monkeyp
         assert "<strong>Sam</strong>" in doc.body_html and "script" not in doc.body_html
         letter = (archive.absolute(doc.docx_file)).read_text(encoding="utf-8")
         assert "<strong>Sam</strong>" in letter and "font-size:12pt" in letter
-        assert "Dear Sam Carter" not in letter  # the typed text replaced the default
+        assert "Dear SEWA" not in letter  # the typed text replaced the default
     engine.dispose()
     assert any(d.label == WORD for d in at.get("download_button"))
 
@@ -463,7 +393,7 @@ def test_untouched_letter_text_stays_plain(plain_data, monkeypatch):
     engine = make_engine()
     with session_scope(engine) as s:
         doc = s.scalars(select(Document)).one()
-        assert doc.body_html is None and doc.body == "Dear Sam Carter"
+        assert doc.body_html is None and doc.body == "Dear SEWA"
     engine.dispose()
 
 
@@ -472,38 +402,22 @@ def test_clearing_the_letter_text_is_refused(plain_data, monkeypatch):
 
     monkeypatch.setattr(editor, "letter_editor", lambda html, **kw: "<p><br></p>")
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    _choose(at, 1, 1)
+    _choose(at)
     assert any("letter text is empty" in i.value for i in at.info)
-    assert not [b for b in at.button if b.label in ("Send email", "Create PDF")]
+    assert not [b for b in at.button if b.label == "Create PDF"]
 
 
-def test_timeline_shows_the_authority_and_contacts_and_old_rows_still_open(app_data):
-    handler, _ = app_data
-    _send_once(handler)
-    engine = make_engine()
-    with session_scope(engine) as s:  # a row from before authorities existed
-        new = s.scalars(select(Document)).one()
-        s.add(
-            Document(
-                ref="OLD/1",
-                message_type_id=new.message_type_id,
-                project_id=new.project_id,
-                language="en",
-                doc_date=new.doc_date,
-                to_addresses=["old@x.com"],
-                subject="Old letter",
-            )
-        )
-    engine.dispose()
+def test_timeline_shows_the_recipient_and_old_rows_still_open(plain_data):
+    at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
+    _choose(at)
+    next(b for b in at.button if b.label == "Create PDF").click().run()
+    _add_old_sent_letter()
     at = AppTest.from_file(str(PAGES / "timeline.py"), default_timeout=30).run()
     assert not at.exception
+    columns = at.dataframe[0].value.columns
+    assert "Recipient" in columns and "Contacts" not in columns
     rows = {r["Ref"]: r for _, r in at.dataframe[0].value.iterrows()}
-    assert (rows["SRM/R18/001"]["Authority"], rows["SRM/R18/001"]["Contacts"]) == (
-        "SEWA",
-        "Plan Drawer – Sam Carter",
-    )
-    assert (rows["OLD/1"]["Authority"], rows["OLD/1"]["Contacts"]) == ("", "")
-    assert rows["OLD/1"]["To"] == "old@x.com"
-    # the old row is the newest (same date, higher id), so it is the one open
-    assert not any("**Authority:**" in m.value for m in at.markdown)
+    assert rows["SRM/R18/001"]["Recipient"] == "SEWA"
+    assert rows["OLD/1"]["Recipient"] == ""
+    assert rows["OLD/1"]["To"] == "old@x.com, older@x.com"
     assert any("old@x.com" in m.value for m in at.markdown)

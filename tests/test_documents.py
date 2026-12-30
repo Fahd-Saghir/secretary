@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from secretary.db.models import Authority, Contact, Project
+from secretary.db.models import Project, Recipient
 from secretary.services import documents
 from secretary.services.documents import RenderError
 
@@ -19,18 +19,15 @@ def _context(**overrides):
         client_name="Acme Co",
         custom_values={"po_number": "PO-9"},
     )
-    authority = Authority(name="SEWA", address="PO Box 1\nSharjah")
-    contacts = [Contact(title="Plan Drawer", name="Sam Carter", email="sam@a.com")]
-    params = {}
+    recipient = Recipient(name="SEWA", address="PO Box 1\nSharjah")
     context = documents.build_context(
         project,
-        contacts,
+        recipient,
         dt.date(2026, 12, 4),
         "NOC-0001",
         "NOC for Marina Tower",
         "Please find the NOC attached.\nCabling and testing",
-        params,
-        authority=authority,
+        {},
     )
     context.update(overrides)
     return context
@@ -49,58 +46,66 @@ def test_context_dates_and_project_fields():
     assert ctx["project"]["po_number"] == "PO-9"
     assert ctx["project"]["client"] == "Acme Co"
     assert "client" not in ctx
-    assert ctx["contact"]["name"] == "Sam Carter"
 
 
-def test_context_has_the_authority_and_contact_fields():
+def test_context_has_the_recipient_fields_and_the_authority_alias():
     ctx = _context()
-    assert ctx["authority"] == {"name": "SEWA", "address": "PO Box 1\nSharjah"}
-    assert ctx["contact"] == {
-        "name": "Sam Carter",
-        "title": "Plan Drawer",
-        "email": "sam@a.com",
-        "role": "Plan Drawer",  # the old name of title
-    }
-    assert ctx["contacts"] == [ctx["contact"]]
-    assert ctx["recipient"] == "Plan Drawer – Sam Carter\nSEWA\nPO Box 1\nSharjah"
+    assert ctx["recipient"] is ctx["authority"]
+    assert ctx["recipient"].name == "SEWA"
+    assert ctx["recipient"].address == "PO Box 1\nSharjah"
+    assert str(ctx["recipient"]) == "SEWA\nPO Box 1\nSharjah"
+    assert "contact" not in ctx
+    assert "contacts" not in ctx
 
 
-def test_context_with_two_contacts_uses_the_first_as_contact():
-    first = Contact(title="Chief", name="", email="")
-    second = Contact(title="Clerk", name="Ann", email="a@x.com")
-    ctx = documents.build_context(
-        Project(name="P", code="C", notes="", custom_values={}),
-        [first, second], dt.date(2026, 1, 1), "R", "", "", {},
-    )  # fmt: skip
-    assert ctx["contact"]["title"] == "Chief"
-    assert [c["title"] for c in ctx["contacts"]] == ["Chief", "Clerk"]
-    text = "{% for c in contacts %}{{ c.title }};{% endfor %}"
-    assert documents.render_text(text, ctx) == "Chief;Clerk;"
+def test_recipient_fields_print_as_a_block_or_as_parts():
+    ctx = _context()
+    text = "{{ recipient }}|{{ recipient.name }}|{{ recipient.address }}"
+    assert (
+        documents.render_text(text, ctx)
+        == "SEWA\nPO Box 1\nSharjah|SEWA|PO Box 1\nSharjah"
+    )
+    old = "{{ authority.name }}|{{ authority.address }}"
+    assert documents.render_text(old, ctx) == "SEWA|PO Box 1\nSharjah"
 
 
-def test_nothing_chosen_gives_empty_values_not_errors():
+def test_block_leaves_out_empty_parts():
+    ctx = _context()
+    ctx["recipient"] = documents.RecipientFields("SEWA", "")
+    assert documents.render_text("{{ recipient }}", ctx) == "SEWA"
+    ctx["recipient"] = documents.RecipientFields("", "x")
+    assert documents.render_text("{{ recipient }}", ctx) == "x"
+
+
+def test_no_recipient_gives_empty_values_not_errors():
     project = Project(name="P", code="C", notes="", custom_values={})
-    ctx = documents.build_context(project, [], dt.date(2026, 1, 1), "R", "", "", {})
-    fields = "{{ authority.name }}{{ authority.address }}{{ contact.name }}"
-    fields += "{{ contact.title }}{{ contact.email }}{{ contact.role }}{{ recipient }}"
+    ctx = documents.build_context(project, None, dt.date(2026, 1, 1), "R", "", "", {})
+    fields = "{{ recipient }}{{ recipient.name }}{{ recipient.address }}"
+    fields += "{{ authority }}{{ authority.name }}{{ authority.address }}"
     assert documents.render_text(fields, ctx) == ""
+    text = "{% if recipient %}to {{ recipient.name }}{% else %}nobody{% endif %}"
+    assert documents.render_text(text, ctx) == "nobody"
+    assert documents.render_text(text, _context()) == "to SEWA"
 
 
-def test_recipient_block_leaves_out_empty_parts():
-    drawer = Contact(title="Plan Drawer", name="", email="")
-    assert documents.recipient_block(Authority(name="SEWA", address=""), drawer) == (
-        "Plan Drawer\nSEWA"
-    )
-    assert documents.recipient_block(Authority(name="SEWA", address="x"), None) == (
-        "SEWA\nx"
-    )
-    assert documents.recipient_block(None, None) == ""
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "{{ contact.name }}",
+        "{{ contacts }}",
+        "{{ recipient.title }}",
+        "{{ recipient.email }}",
+    ],
+)
+def test_contact_fields_and_unknown_recipient_parts_stop_with_a_message(expression):
+    with pytest.raises(RenderError, match="Unknown placeholder"):
+        documents.render_text(expression, _context())
 
 
 def test_render_text_ok_and_strict():
     ctx = _context()
-    assert documents.render_text("Hi {{ contact.name }} re {{ ref }}", ctx) == (
-        "Hi Sam Carter re NOC-0001"
+    assert documents.render_text("Hi {{ recipient.name }} re {{ ref }}", ctx) == (
+        "Hi SEWA re NOC-0001"
     )
     with pytest.raises(RenderError, match="Unknown placeholder"):
         documents.render_text("Hi {{ nope }}", ctx)
@@ -114,7 +119,7 @@ def test_render_english_docx(tmp_path):
     )
     text = _text(out)
     assert "Ref: NOC-0001" in text
-    assert "To: Plan Drawer – Sam Carter\nSEWA\nPO Box 1\nSharjah" in text
+    assert "To: SEWA\nPO Box 1\nSharjah" in text
     assert "Please find the NOC attached." in text
     assert "Cabling and testing" in text
     assert "{{" not in text
@@ -122,8 +127,7 @@ def test_render_english_docx(tmp_path):
 
 def test_render_arabic_docx_keeps_arabic_and_rtl(tmp_path):
     ctx = _context(subject="إشعار عدم ممانعة", body="مرحبا بكم")
-    ctx["authority"] = {"name": "هيئة الكهرباء", "address": "دبي"}
-    ctx["recipient"] = "المهندس\nهيئة الكهرباء\nدبي"
+    ctx["recipient"] = documents.RecipientFields("هيئة الكهرباء", "دبي")
     out = documents.render_docx(SAMPLES / "letter_ar.docx", ctx, tmp_path / "o.docx")
     text = _text(out)
     assert "المرجع: NOC-0001" in text
@@ -172,14 +176,56 @@ def test_pdf_conversion_without_word_is_a_clear_error(tmp_path, monkeypatch):
 
 def test_special_characters_survive_in_word_output(tmp_path):
     ctx = _context()
-    ctx["recipient"] = 'Smith & Sons <Ltd> "x"'
+    ctx["recipient"] = documents.RecipientFields('Smith & Sons <Ltd> "x"', "PO Box 1")
     out = documents.render_docx(SAMPLES / "letter_en.docx", ctx, tmp_path / "o.docx")
-    assert 'Smith & Sons <Ltd> "x"' in _text(out)
+    assert 'Smith & Sons <Ltd> "x"\nPO Box 1' in _text(out)
+
+
+def test_a_word_letter_does_not_leave_escaping_on_in_text_rendering(tmp_path):
+    ctx = _context()
+    ctx["recipient"] = documents.RecipientFields("A & B", "")
+    documents.render_docx(SAMPLES / "letter_en.docx", ctx, tmp_path / "o.docx")
+    assert documents.render_text("{{ recipient.name }}", ctx) == "A & B"
+    assert documents.render_subject("To {{ recipient.name }}", ctx) == "To A & B"
+
+
+def test_word_letter_keeps_address_lines_for_the_alias_and_the_part(tmp_path):
+    template = tmp_path / "t.docx"
+    doc = Document()
+    doc.add_paragraph("{{ recipient.address }}|{{ authority.address }}")
+    doc.save(str(template))
+    out = documents.render_docx(template, _context(), tmp_path / "o.docx")
+    assert _text(out) == "PO Box 1\nSharjah|PO Box 1\nSharjah"
+
+
+def test_html_letter_separates_the_block_and_the_address_by_line_breaks(tmp_path):
+    template = tmp_path / "t.html"
+    template.write_text(
+        "<p>{{ recipient }}</p><p>{{ recipient.address }}</p>"
+        "<p>{{ authority.address }}</p><p>{{ recipient.name }}</p>",
+        encoding="utf-8",
+    )
+    ctx = _context()
+    ctx["recipient"] = ctx["authority"] = documents.RecipientFields("A & B", "L1\nL2")
+    out = documents.render_html(template, ctx, tmp_path / "o.html")
+    html = out.read_text(encoding="utf-8")
+    assert "<p>A &amp; B<br>L1<br>L2</p>" in html
+    assert html.count("<p>L1<br>L2</p>") == 2
+    assert "<p>A &amp; B</p>" in html
+
+
+def test_html_letter_without_recipient_prints_nothing(tmp_path):
+    template = tmp_path / "t.html"
+    template.write_text("<p>{{ recipient }}|{{ recipient.name }}</p>", encoding="utf-8")
+    ctx = _context()
+    ctx["recipient"] = documents.RecipientFields()
+    out = documents.render_html(template, ctx, tmp_path / "o.html")
+    assert "<p>|</p>" in out.read_text(encoding="utf-8")
 
 
 def test_project_field_cannot_hide_builtin_name():
     project = Project(name="Real", code="C", notes="", custom_values={"name": "Fake"})
-    ctx = documents.build_context(project, [], dt.date(2026, 1, 1), "R", "", "", {})
+    ctx = documents.build_context(project, None, dt.date(2026, 1, 1), "R", "", "", {})
     assert ctx["project"]["name"] == "Real"
 
 

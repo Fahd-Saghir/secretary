@@ -15,9 +15,9 @@ from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError, meta
 from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup, escape
 
-from secretary.db.models import Authority, Contact, CustomFieldDef, Project
+from secretary.db.models import CustomFieldDef, Project, Recipient
 from secretary.services import letter_style, rich_text, word_copy
-from secretary.services.directory import PROJECT_DETAILS, contact_label
+from secretary.services.directory import PROJECT_DETAILS
 
 
 class RenderError(ValueError):
@@ -29,30 +29,35 @@ PDF_TIMEOUT_SECONDS = 120
 
 _env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
 _html_env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=True)
+# docxtpl switches escaping on for the environment it is given, so it gets its own
+# (otherwise "A & B" would print as "A &amp; B" in every later subject and text).
+_docx_env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=True)
 HTML_SUFFIXES = (".html", ".htm")
 
 
-def _contact_dict(contact: Contact | None) -> dict:
-    """`role` is the old name of `title`; letters written with it still work."""
-    if contact is None:
-        return {"name": "", "title": "", "email": "", "role": ""}
-    return {
-        "name": contact.name,
-        "title": contact.title,
-        "email": contact.email,
-        "role": contact.title,
-    }
+@dataclass(frozen=True)
+class RecipientFields:
+    """What {{ recipient }} is in a template: printed alone it is the "To" block
+    (name, then address); .name and .address give one part."""
+
+    name: str = ""
+    address: str = ""
+
+    def __str__(self) -> str:
+        return "\n".join(p for p in (self.name, self.address) if p)
+
+    def __bool__(self) -> bool:  # {% if recipient %} is false without a recipient
+        return bool(self.name or self.address)
 
 
-def recipient_block(authority: Authority | None, contact: Contact | None) -> str:
-    """The "To" lines of a letter: the contact, then the authority and its
-    address. Parts that are empty are left out."""
-    parts = [
-        contact_label(contact) if contact else "",
-        authority.name if authority else "",
-        authority.address if authority else "",
-    ]
-    return "\n".join(p for p in parts if p)
+class _HtmlRecipientFields(RecipientFields):
+    """The same for HTML letters: the lines are separated by <br>."""
+
+    def __html__(self) -> str:
+        return Markup("<br>").join(p for p in (self.name, self.address) if p)
+
+    # filters and `~` call str(): give them the same escaped, <br>-joined value
+    __str__ = __html__
 
 
 ARABIC_MONTHS = (
@@ -80,7 +85,7 @@ def long_date(date: dt.date, language: str = "en") -> str:
 
 def build_context(
     project: Project,
-    contacts: list[Contact],
+    recipient: Recipient | None,
     date: dt.date,
     ref: str,
     subject: str,
@@ -88,9 +93,11 @@ def build_context(
     params: dict,
     language: str = "en",
     official: bool = True,
-    authority: Authority | None = None,
 ) -> dict:
-    """Everything a template can use. `contact` is the first selected contact."""
+    """Everything a template can use. `authority` is the old name of `recipient`."""
+    fields = RecipientFields(
+        recipient.name if recipient else "", recipient.address if recipient else ""
+    )
     context = {
         # built-ins last, so a field that shares a built-in name cannot hide it
         "project": {
@@ -106,13 +113,8 @@ def build_context(
                 if c != "client_name"
             },
         },
-        "authority": {
-            "name": authority.name if authority else "",
-            "address": authority.address if authority else "",
-        },
-        "contact": _contact_dict(contacts[0] if contacts else None),
-        "contacts": [_contact_dict(c) for c in contacts],
-        "recipient": recipient_block(authority, contacts[0] if contacts else None),
+        "recipient": fields,
+        "authority": fields,
         "date": date.strftime("%d/%m/%Y"),
         "date_long": long_date(date, language),
         "date_iso": date.isoformat(),
@@ -195,7 +197,7 @@ def render_docx(
         values["body"] = word_copy.BODY_MARKER
     try:
         doc = DocxTemplate(str(template_path))
-        doc.render(values, _env, autoescape=True)  # keeps & < > in values
+        doc.render(values, _docx_env, autoescape=True)  # keeps & < > in values
     except UndefinedError as e:
         raise RenderError(
             f"Unknown placeholder in the Word file: {e.message}"
@@ -360,6 +362,16 @@ def html_variables(source: str) -> set[str]:
         ) from None
 
 
+def _html_lines(value):
+    """A value for an HTML letter: line breaks become <br>, the rest is escaped
+    later by the template environment."""
+    if isinstance(value, RecipientFields):
+        return _HtmlRecipientFields(_html_lines(value.name), _html_lines(value.address))
+    if isinstance(value, str) and "\n" in value:
+        return Markup(escape(value).replace("\n", Markup("<br>")))
+    return value
+
+
 def render_html(
     template_path: Path | str,
     context: dict,
@@ -368,12 +380,7 @@ def render_html(
 ) -> Path:
     """Fill an HTML letter and save it. Values are escaped; line breaks become <br>.
     The style is applied like in render_docx."""
-    values = {
-        k: Markup(escape(v).replace("\n", Markup("<br>")))
-        if isinstance(v, str) and "\n" in v
-        else v
-        for k, v in context.items()
-    }
+    values = {k: _html_lines(v) for k, v in context.items()}
     edited = bool(context.get("body_html"))
     if edited:  # edited on the page: already cleaned HTML
         values["body"] = rich_text.for_letter(context["body_html"])

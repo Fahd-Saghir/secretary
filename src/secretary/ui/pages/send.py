@@ -1,5 +1,4 @@
 import datetime as dt
-import re
 import tempfile
 from pathlib import Path
 
@@ -14,10 +13,8 @@ from secretary.services import (
     letter_style,
     rich_text,
     sending,
-    smtp,
 )
 from secretary.services import message_types as mts
-from secretary.services.directory import contact_label
 from secretary.ui.common import (
     WORD_MIME,
     db,
@@ -34,44 +31,11 @@ st.session_state.setdefault("nonce", 0)  # changing it clears the typed fields
 nonce = st.session_state["nonce"]
 
 
-def _md(text: str) -> str:
-    """Escape text so that Streamlit's markdown shows it as typed."""
-    return re.sub(r"([\\`*_{}\[\]()#+!|<>~$&-])", r"\\\1", text)
-
-
-def _clear_contacts() -> None:
-    """Contacts belong to one authority, so a new authority starts with none."""
-    st.session_state.pop("send_contacts", None)
-
-
-def _summary(draft, ref: str, rendered) -> list[tuple[str, str]]:
-    rows = [
-        ("Authority", draft.authority.name if draft.authority else ""),
-        (
-            "To",
-            "; ".join(f"{contact_label(c)} <{c.email}>" for c in draft.contacts),
-        ),
-        ("CC", ", ".join(draft.cc) or "(none)"),
-        ("Project", draft.project.name),
-        ("Subject line", rendered.subject),
-        ("Reference", ref),
-        ("Date", draft.date.strftime("%d/%m/%Y")),
-        ("Letter", "Official (with stamp)" if draft.official else "Unofficial"),
-    ]
-    if draft.message_type.tracked_as_invoice:
-        rows.append(("Amount", str(draft.params.get("amount", ""))))
-    return rows
-
-
-def _split_addresses(text: str) -> list[str]:
-    return [a.strip() for a in text.replace(";", ",").split(",") if a.strip()]
-
-
 with db() as session:
     if message := backup.warning(session):
         st.caption(f"⚠️ {message}")
 
-    # the PDF made by the last "Only create the PDF", ready to download
+    # the PDF made by the last "Create PDF", ready to download
     if last := st.session_state.get("last_generated"):
         made = session.get(Document, last)
         path = archive.absolute(made.pdf_file) if made else None
@@ -94,64 +58,36 @@ with db() as session:
                     key="download_last_word",
                 )
 
-    # an authority (with its contact) or project added with the box below is
-    # selected on the next run (it has to happen before the pickers are drawn)
-    if pending := st.session_state.pop("_new_authority", None):
-        authority_id, contact_id = pending
-        st.session_state["send_authority"] = authority_id
-        st.session_state["send_contacts"] = [contact_id] if contact_id else []
+    # a recipient or project added with the box below is selected on the next
+    # run (it has to happen before the pickers are drawn)
+    if new_recipient := st.session_state.pop("_new_recipient", None):
+        st.session_state["send_recipient"] = new_recipient
     if new_project := st.session_state.pop("_new_project", None):
         st.session_state["send_project"] = new_project
 
-    # ---- 1. create the PDF, or send it by email ---------------------------------
-    output = st.radio(
-        "What do you want to do?",
-        ["Send email with the PDF", "Only create the PDF"],
-        horizontal=True,
-        key="send_output",
-        help="'Only create the PDF' saves it in the archive and the Send log, "
-        "without sending any email.",
-    )
-    send_email = output == "Send email with the PDF"
-
-    # ---- 2. date ---------------------------------------------------------------
+    # ---- 1. date ---------------------------------------------------------------
     date = st.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
 
-    # ---- 3. authority, then its contacts ------------------------
-    authorities = directory.list_authorities(session)
-    authority = None
-    if authorities:
-        authority_names = {a.id: a.name for a in authorities}
-        if st.session_state.get("send_authority") not in authority_names:
-            st.session_state.pop("send_authority", None)
-        authority_id = st.selectbox(
-            "Authority",
-            list(authority_names),
+    # ---- 2. recipient (optional) --------------------------------------------------
+    recipients = directory.list_recipients(session)
+    recipient = None
+    if recipients:
+        recipient_names = {r.id: r.name for r in recipients}
+        if st.session_state.get("send_recipient") not in recipient_names:
+            st.session_state.pop("send_recipient", None)
+        recipient_id = st.selectbox(
+            "Recipient",
+            list(recipient_names),
             index=None,
-            placeholder="Choose an authority",
-            format_func=authority_names.get,
-            key="send_authority",
-            on_change=_clear_contacts,
+            placeholder="Choose a recipient",
+            format_func=recipient_names.get,
+            key="send_recipient",
         )
-        authority = next((a for a in authorities if a.id == authority_id), None)
+        recipient = next((r for r in recipients if r.id == recipient_id), None)
     else:
-        st.info("Add an authority first (with the box below).")
-    contacts = directory.list_contacts(session, authority) if authority else []
-    contact_labels = directory.contact_choices(contacts)
-    st.session_state["send_contacts"] = [
-        i for i in st.session_state.get("send_contacts", []) if i in contact_labels
-    ]
-    contact_ids = st.multiselect(
-        "Contacts (to)" if send_email else "Contacts (addressed to, optional)",
-        list(contact_labels),
-        format_func=contact_labels.get,
-        key="send_contacts",
-        disabled=authority is None,
-    )
-    by_id = {c.id: c for c in contacts}
-    chosen = [by_id[i] for i in contact_ids]  # in the order they were picked
+        st.info("Add a recipient first (with the box below).")
 
-    # ---- 4. project (every project) --------------------------------------------
+    # ---- 3. project (every project) --------------------------------------------
     projects = directory.list_projects(session)
     project = None
     if projects:
@@ -168,36 +104,25 @@ with db() as session:
     else:
         st.info("Add at least one project first (with the box below).")
 
-    # ---- add an authority or project without leaving this screen ---------------
-    with st.expander("Add a new authority or project"):
-        authority_tab, project_tab = st.tabs(["New authority", "New project"])
-        with authority_tab, st.form("quick_authority", clear_on_submit=True):
-            a_name = st.text_input("Authority name")
-            a_address = st.text_area("Address (optional)")
-            c_title = st.text_input("Contact title (e.g. Plan Drawer)")
-            c_name = st.text_input("Contact name (optional)")
-            c_email = st.text_input("Contact email (optional)")
-            if st.form_submit_button("Add authority"):
+    # ---- add a recipient or project without leaving this screen ----------------
+    with st.expander("Add a new recipient or project"):
+        recipient_tab, project_tab = st.tabs(["New recipient", "New project"])
+        with recipient_tab, st.form("quick_recipient", clear_on_submit=True):
+            r_name = st.text_input("Recipient name")
+            r_address = st.text_area("Address (optional)")
+            if st.form_submit_button("Add recipient"):
                 try:
-                    new_authority = directory.create_authority(
-                        session, a_name, a_address
+                    new_recipient = directory.create_recipient(
+                        session, r_name, r_address
                     )
-                    new_contact = None
-                    if any(v.strip() for v in (c_title, c_name, c_email)):
-                        new_contact = directory.create_contact(
-                            session, new_authority, c_title, c_name, c_email
-                        )
                     session.commit()
                 except ValueError as e:
                     session.rollback()
                     st.error(str(e))
                 else:
-                    st.session_state["_new_authority"] = (
-                        new_authority.id,
-                        new_contact.id if new_contact else None,
-                    )
+                    st.session_state["_new_recipient"] = new_recipient.id
                     flash(
-                        "success", f"Authority {new_authority.name} added and selected."
+                        "success", f"Recipient {new_recipient.name} added and selected."
                     )
                     st.rerun()
         with project_tab, st.form("quick_project", clear_on_submit=True):
@@ -222,7 +147,7 @@ with db() as session:
     if project is None:
         st.stop()
 
-    # ---- 5. subject ------------------------------------------------------------
+    # ---- 4. subject ------------------------------------------------------------
     types = {t.id: t for t in mts.list_message_types(session)}
     if not types:
         st.info("Set up a subject first under **Message types**.")
@@ -279,27 +204,16 @@ with db() as session:
             key=f"due{nonce}_{mt.id}",
         )
         params["due_date"] = due.isoformat() if due else ""
-    cc = []
-    if send_email:
-        cc = _split_addresses(
-            st.text_input(
-                "CC (optional, comma separated)",
-                value=", ".join(mts.default_cc_list(mt)),
-                key=f"cc{nonce}_{mt.id}",
-            )
-        )
 
     draft = sending.Draft(
         project=project,
         message_type=mt,
         language=language,
-        authority=authority,
-        contacts=chosen,
         date=date,
-        cc=cc,
+        recipient=recipient,
         params=params,
         official=official,
-        send_email=send_email,
+        send_email=False,
     )
     try:
         suggested_ref = sending.suggested_ref(session, draft)
@@ -336,9 +250,11 @@ with db() as session:
         st.info(str(e))
         st.stop()
     st.text_input("Subject line", value=rendered.subject, disabled=True)
-    st.caption(f"Reference number: {suggested_ref} (confirmed when you press Send)")
+    st.caption(
+        f"Reference number: {suggested_ref} (confirmed when you press Create PDF)"
+    )
 
-    # ---- preview and send ----------------------------------------------------
+    # ---- preview and create ----------------------------------------------------
     fingerprint = sending.fingerprint(draft)
     if st.button("Preview PDF"):
         with st.spinner("Creating the PDF..."), tempfile.TemporaryDirectory() as tmp:
@@ -379,66 +295,30 @@ with db() as session:
 
     allow_again = False
     if st.session_state.get("confirm_duplicate"):
-        allow_again = st.checkbox("Send it again anyway")
+        allow_again = st.checkbox("Create it again anyway")
 
-    wants_send = False
-    if send_email:
-        # a real email goes to a real authority: show what will happen first
-        if st.button("Send email", type="primary"):
-            st.session_state["confirm_send"] = (fingerprint, suggested_ref)
-        # tied to the reference too: if another tab used it, ask again
-        if st.session_state.get("confirm_send") == (fingerprint, suggested_ref):
-            with st.container(border=True):
-                st.markdown("**Please check, then confirm**")
-                st.markdown(
-                    "\n".join(
-                        f"- **{label}:** {_md(value)}"
-                        for label, value in _summary(draft, suggested_ref, rendered)
-                    )
-                )
-                yes, no = st.columns(2)
-                wants_send = yes.button("Yes, send now", type="primary", key="send_yes")
-                if no.button("Cancel", key="send_no"):
-                    st.session_state.pop("confirm_send", None)
-                    st.rerun()
-    else:
-        wants_send = st.button("Create PDF", type="primary")
+    wants_create = st.button("Create PDF", type="primary")
 
-    if wants_send:
-        st.session_state.pop("confirm_send", None)
-        with st.spinner("Sending..." if send_email else "Creating the PDF..."):
+    if wants_create:
+        with st.spinner("Creating the PDF..."):
             try:
                 doc = sending.send(session, draft, allow_duplicate=allow_again)
             except sending.DuplicateSendError as e:
                 st.session_state["confirm_duplicate"] = True
                 flash("error", str(e))
                 st.rerun()
-            except (ValueError, smtp.MissingPasswordError) as e:
+            except ValueError as e:
                 st.error(str(e))
                 st.stop()
         st.session_state.pop("last_generated", None)
-        if doc.status == "sent":
-            flash("success", f"Sent. Reference {doc.ref}.")
-        elif doc.status == "generated":
+        if doc.status == "generated":
             st.session_state["last_generated"] = doc.id
-            flash(
-                "success",
-                f"PDF created and archived (not emailed). Reference {doc.ref}.",
-            )
-        elif doc.status == "partial":
-            flash(
-                "error",
-                f"Reference {doc.ref}: {doc.error}. It WAS delivered to the other "
-                "recipients, so do not send it again to everyone.",
-            )
-        elif doc.status == "uncertain":
-            flash("error", f"Reference {doc.ref}: {doc.error}")
+            flash("success", f"PDF created and archived. Reference {doc.ref}.")
         else:
             flash(
                 "error",
-                f"{'Not sent' if send_email else 'Not created'}: {doc.error} "
-                f"Reference {doc.ref} was used and is marked as failed in the "
-                "Send log.",
+                f"Not created: {doc.error} Reference {doc.ref} was used and is "
+                "marked as failed in the Send log.",
             )
         st.session_state["confirm_duplicate"] = False
         st.session_state.pop("_auto_backup_checked", None)  # back up soon if due

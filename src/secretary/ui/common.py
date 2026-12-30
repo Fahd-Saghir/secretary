@@ -25,7 +25,6 @@ from secretary.services import (
     variables,
     word_copy,
 )
-from secretary.services.directory import contact_label
 
 
 @st.cache_resource
@@ -67,7 +66,7 @@ def auto_backup() -> None:
 def flash(kind: str, message: str) -> None:
     """Remember a message across the rerun that follows a form submit."""
     # every flash follows a saved change: forget table selections and pickers
-    # (on the Clients page that resets both lists together)
+    # (on the directory page that resets both lists together)
     st.session_state["_gen"] = st.session_state.get("_gen", 0) + 1
     st.session_state.pop("export_xlsx", None)
     st.session_state["_flash"] = (kind, message)
@@ -86,7 +85,7 @@ def show_flash() -> None:
 
 
 def _plural(kind: str) -> str:
-    return kind[:-1] + "ies" if kind.endswith("y") else kind + "s"
+    return kind + "s"
 
 
 def delete_selected(
@@ -96,8 +95,6 @@ def delete_selected(
     delete: Callable[[Session, Any], None],
     *,
     key: str,
-    name_of: Callable[[Any], str] = lambda r: r.name,
-    after_flash: Callable[[], None] | None = None,
 ) -> None:
     """Delete one or many records, after one "are you sure?" that lists them.
 
@@ -106,14 +103,13 @@ def delete_selected(
     `delete` must raise ValueError, before it changes anything, for a record that
     may not be deleted: that record is kept and reported, the others still go.
     The page is rerun after the deletion, with a message saying what happened.
-    `after_flash` runs just before that rerun (e.g. to keep a parent record open).
     """
     if not records:
         return
     ids = tuple(r.id for r in records)
     count = len(records)
     label = (
-        f"Delete {kind} {name_of(records[0])}"
+        f"Delete {kind} {records[0].name}"
         if count == 1
         else f"Delete {count} selected {_plural(kind)}"
     )
@@ -121,7 +117,7 @@ def delete_selected(
         st.session_state[key] = ids
     if st.session_state.get(key) != ids:  # nothing asked, or the selection changed
         return
-    shown = [name_of(r) for r in records[:15]]
+    shown = [r.name for r in records[:15]]
     if count > len(shown):
         shown.append(f"... and {count - len(shown)} more")
     st.warning(
@@ -149,8 +145,6 @@ def delete_selected(
         flash("error", " ".join([done, *refused]).strip())
     else:
         flash("success", done)
-    if after_flash:
-        after_flash()
     st.rerun()
 
 
@@ -215,7 +209,7 @@ def show_variable_reference(session: Session, key: str) -> None:
 
 
 def show_document_details(doc: Document) -> None:
-    """Status, recipients, text and downloads for one sent (or failed) document."""
+    """Status, recipient, text and downloads for one sent (or failed) document."""
     st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
     if doc.status == "pending":
         st.warning(
@@ -225,10 +219,8 @@ def show_document_details(doc: Document) -> None:
     if doc.error:
         st.error(doc.error)
     st.write(f"**Subject:** {doc.subject}")
-    if doc.authority:
-        st.write(f"**Authority:** {doc.authority.name}")
-    if doc.contacts:
-        st.write("**Contacts:** " + ", ".join(map(contact_label, doc.contacts)))
+    if doc.recipient:
+        st.write(f"**Recipient:** {doc.recipient.name}")
     st.write(f"**To:** {', '.join(doc.to_addresses)}")
     if doc.cc_addresses:
         st.write(f"**CC:** {', '.join(doc.cc_addresses)}")

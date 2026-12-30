@@ -1,4 +1,4 @@
-"""Projects, authorities and their contacts: create, edit, list, archive.
+"""Projects and recipients: create, edit, list, archive.
 
 Records that were ever sent to can only be archived; unused ones can be deleted.
 """
@@ -12,13 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from secretary.db.models import (
-    Authority,
-    Contact,
-    Document,
-    Project,
-    document_contact,
-)
+from secretary.db.models import Contact, Document, Project, Recipient, document_contact
 from secretary.services import custom_fields
 
 # No commas, semicolons, brackets or quotes: they would split an address list.
@@ -52,7 +46,7 @@ def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
 
 
 def _linkable_name(value: str, label: str, current: str | None = None) -> str:
-    """Names of projects separate each other with ";" on the Authorities sheet."""
+    """Names of projects separate each other with ";" on the Recipients sheet."""
     value = _required(value, label)
     if ";" in value and value != current:
         raise ValueError(f"{label} cannot contain ';' (Excel links use it).")
@@ -121,119 +115,63 @@ def _flush(session: Session, message: str) -> None:
 
 
 # ---- links ------------------------------------------------------------------
-# Projects and authorities are independent. Each may optionally be linked to
+# Projects and recipients are independent. Each may optionally be linked to
 # any number of the other kind.
 
 
 def set_links(
-    record: Project | Authority,
+    record: Project | Recipient,
     *,
     projects: list[Project] | None = None,
-    authorities: list[Authority] | None = None,
+    recipients: list[Recipient] | None = None,
 ) -> None:
     """Replace the links of one record. A list left as None is not changed.
-    A project has authorities and an authority has projects; asking for
+    A project has recipients and a recipient has projects; asking for
     anything else is a bug."""
     for name, value in (
         ("projects", projects),
-        ("authorities", authorities),
+        ("recipients", recipients),
     ):
         if value is not None:
             setattr(record, name, list(value))
 
 
-# ---- authorities and their contacts -----------------------------------------
+# ---- recipients -------------------------------------------------------------
 
 
-def _authority_clash(name: str) -> str:
-    return f"An authority named '{name}' already exists (it may be archived)."
+def _recipient_clash(name: str) -> str:
+    return f"A recipient named '{name}' already exists (it may be archived)."
 
 
-def create_authority(session: Session, name: str, address: str = "") -> Authority:
-    name = _required(name, "Authority name")
-    if find_duplicate(session, Authority.name, name):
-        raise ValueError(_authority_clash(name))
-    authority = Authority(name=name, address=address.strip())
-    session.add(authority)
-    _flush(session, _authority_clash(name))
-    return authority
+def create_recipient(session: Session, name: str, address: str = "") -> Recipient:
+    name = _required(name, "Recipient name")
+    if find_duplicate(session, Recipient.name, name):
+        raise ValueError(_recipient_clash(name))
+    recipient = Recipient(name=name, address=address.strip())
+    session.add(recipient)
+    _flush(session, _recipient_clash(name))
+    return recipient
 
 
-def update_authority(
-    session: Session, authority: Authority, name: str, address: str
-) -> Authority:
-    name = _required(name, "Authority name")
-    if find_duplicate(session, Authority.name, name, exclude_id=authority.id):
-        raise ValueError(_authority_clash(name))
-    authority.name = name
-    authority.address = address.strip()
-    _flush(session, _authority_clash(name))
-    return authority
+def update_recipient(
+    session: Session, recipient: Recipient, name: str, address: str
+) -> Recipient:
+    name = _required(name, "Recipient name")
+    if find_duplicate(session, Recipient.name, name, exclude_id=recipient.id):
+        raise ValueError(_recipient_clash(name))
+    recipient.name = name
+    recipient.address = address.strip()
+    _flush(session, _recipient_clash(name))
+    return recipient
 
 
-def list_authorities(
+def list_recipients(
     session: Session, include_archived: bool = False
-) -> list[Authority]:
-    stmt = select(Authority).order_by(func.lower(Authority.name))
+) -> list[Recipient]:
+    stmt = select(Recipient).order_by(func.lower(Recipient.name))
     if not include_archived:
-        stmt = stmt.where(Authority.archived.is_(False))
+        stmt = stmt.where(Recipient.archived.is_(False))
     return list(session.scalars(stmt))
-
-
-def create_contact(
-    session: Session,
-    authority: Authority,
-    title: str,
-    name: str = "",
-    email: str = "",
-) -> Contact:
-    """Add a contact to an authority. Two contacts may look the same."""
-    contact = Contact(
-        title=_required(title, "Title"),
-        name=_limited(name.strip(), "Name", NAME_MAX),
-        email=_optional_email(email),
-    )
-    authority.contacts.append(contact)
-    session.flush()
-    return contact
-
-
-def update_contact(
-    session: Session, contact: Contact, title: str, name: str, email: str
-) -> Contact:
-    title = _required(title, "Title")
-    name = _limited(name.strip(), "Name", NAME_MAX)
-    email = _optional_email(email)  # all checks pass before anything is changed
-    contact.title, contact.name, contact.email = title, name, email
-    session.flush()
-    return contact
-
-
-def list_contacts(
-    session: Session, authority: Authority, include_archived: bool = False
-) -> list[Contact]:
-    """The contacts of one authority, oldest first."""
-    stmt = (
-        select(Contact).where(Contact.authority_id == authority.id).order_by(Contact.id)
-    )
-    if not include_archived:
-        stmt = stmt.where(Contact.archived.is_(False))
-    return list(session.scalars(stmt))
-
-
-def contact_label(contact: Contact) -> str:
-    """How a contact is shown everywhere: "Title – Name", or just the title."""
-    return f"{contact.title} – {contact.name}" if contact.name else contact.title
-
-
-def contact_choices(contacts: list[Contact]) -> dict[int, str]:
-    """Picker labels by contact id. Contacts that would look the same also show
-    their email (or "no email") so they can be told apart."""
-    labels = [contact_label(c) for c in contacts]
-    return {
-        c.id: label + (f" <{c.email or 'no email'}>" if labels.count(label) > 1 else "")
-        for c, label in zip(contacts, labels, strict=True)
-    }
 
 
 # ---- projects ---------------------------------------------------------------
@@ -330,27 +268,25 @@ def list_projects(session: Session, include_archived: bool = False) -> list[Proj
 # ---- deleting ---------------------------------------------------------------
 
 
-_SENT_COLUMNS = {
-    Project: Document.project_id,
-    Authority: Document.authority_id,
-}
-
-
-def sent_count(session: Session, record: Project | Authority | Contact) -> int:
-    """How many send attempts (including failed ones) mention this record."""
-    if isinstance(record, Contact):
-        stmt = select(func.count()).where(document_contact.c.contact_id == record.id)
+def sent_count(session: Session, record: Project | Recipient) -> int:
+    """How many send attempts (including failed ones) mention this record. For a
+    recipient this includes letters that only used one of its hidden contacts."""
+    if isinstance(record, Project):
+        stmt = select(func.count()).where(Document.project_id == record.id)
     else:
-        column = _SENT_COLUMNS[type(record)]
-        stmt = select(func.count()).select_from(Document).where(column == record.id)
-    return session.scalar(stmt)
+        by_contact = select(document_contact.c.document_id).where(
+            document_contact.c.contact_id.in_(
+                select(Contact.id).where(Contact.authority_id == record.id)
+            )
+        )
+        stmt = select(func.count()).where(
+            (Document.recipient_id == record.id) | Document.id.in_(by_contact)
+        )
+    return session.scalar(stmt.select_from(Document))
 
 
 def _refuse_if_sent(
-    session: Session,
-    record: Project | Authority | Contact,
-    what: str,
-    label: str,
+    session: Session, record: Project | Recipient, what: str, label: str
 ) -> None:
     count = sent_count(session, record)
     if count:
@@ -360,19 +296,11 @@ def _refuse_if_sent(
         )
 
 
-def delete_contact(session: Session, contact: Contact) -> None:
-    _refuse_if_sent(session, contact, "Contact", contact_label(contact))
-    session.delete(contact)
-    session.flush()
-
-
-def delete_authority(session: Session, authority: Authority) -> None:
-    """Deletes the authority with its contacts, but only if no letter was ever
-    addressed to it or to one of them."""
-    _refuse_if_sent(session, authority, "Authority", authority.name)
-    for contact in authority.contacts:
-        _refuse_if_sent(session, contact, "Contact", contact_label(contact))
-    session.delete(authority)
+def delete_recipient(session: Session, recipient: Recipient) -> None:
+    """Deletes the recipient (and its hidden contact rows), but only if no
+    letter was ever addressed to it."""
+    _refuse_if_sent(session, recipient, "Recipient", recipient.name)
+    session.delete(recipient)
     session.flush()
 
 
@@ -382,7 +310,7 @@ def delete_project(session: Session, project: Project) -> None:
     session.flush()
 
 
-def set_archived(session: Session, record: Project | Authority | Contact, flag: bool):
+def set_archived(session: Session, record: Project | Recipient, flag: bool):
     """Archive or restore: an archived record is hidden from pickers but kept."""
     record.archived = flag
     session.flush()
