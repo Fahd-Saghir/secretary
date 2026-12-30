@@ -213,6 +213,9 @@ class DuplicateSendError(ValueError):
 
 DUPLICATE_WINDOW = dt.timedelta(minutes=5)
 
+# The two email choices on Create a letter. A code switch, not a user setting.
+EMAIL_CHOICES_ENABLED = False
+
 
 def _emails(draft: Draft) -> list[str]:
     return list(dict.fromkeys(draft.to)) if draft.send_email else []
