@@ -47,7 +47,7 @@ Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.
 2. Pick **message type**, then **language** (only if the type offers a second language).
 3. Fill the type's **parameters** (see 7.4). Date defaults to today with a date picker; ref number is auto-suggested.
 4. **Preview**: shows the rendered email (subject and body) and the generated PDF. Body is editable if the message type allows.
-5. **Create PDF**: the ref number is reserved only at this step, then the document is generated, the files are archived, and the log is written. Emailing the PDF (step 6 and the BCC rule below) is built but not offered on this page for now: a recipient has no email address.
+5. **Download softcopy**: the ref number is reserved only at this step, then the document is generated, the files are archived, and the log is written. Emailing the PDF (step 6 and the BCC rule below) is built but not offered on this page for now: a recipient has no email address.
 6. On SMTP failure the document is not marked as sent, the error is shown plainly, and the ref number is kept (not reused) and flagged in the log.
 
 Every email is BCC'd to the primary user's address (configurable).
@@ -78,7 +78,6 @@ Defined through an admin screen (no code edits). Each message type has:
 ### 7.5 Projects and recipients (P0, admin)
 - Add, edit, archive projects and recipients. Anything used in a letter can only be archived, not deleted.
 - A recipient is a name and an address; there are no contacts.
-- Quick-add a recipient or a project from within the Create a letter page.
 - Excel import/export has Projects, Recipients and Message types sheets; the old Authorities sheet is read as Recipients, and old Clients and contact sheets are ignored with a note.
 - A project holds a plain-text **client** and three **engineers** (optional name and email each), available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2, 3). They are stored and usable in letters; engineers are not emailed yet. The Projects sheet in Excel carries these seven columns.
 - **Custom project fields**: the admin defines extra fields for projects in-app (key, label, type: text, long text, number, date, dropdown, required flag, default), e.g. site, PO number, contract value. Values are entered per project and are available as placeholders in templates and email text (e.g. `{{project.po_number}}`) and shown on the project timeline header.

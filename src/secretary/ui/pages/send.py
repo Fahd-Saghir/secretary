@@ -8,7 +8,6 @@ from secretary.db.models import Document
 from secretary.services import (
     archive,
     backup,
-    custom_fields,
     directory,
     letter_style,
     rich_text,
@@ -19,11 +18,17 @@ from secretary.ui.common import (
     WORD_MIME,
     db,
     flash,
-    render_custom_field,
     show_flash,
     word_bytes,
 )
 from secretary.ui.editor import letter_editor
+
+LETTER_CHOICE = "letter"
+CHOICES = {
+    LETTER_CHOICE: "Create an official letter",
+    "email": "Send an email",
+    "email_letter": "Send an email with an official letter",
+}
 
 st.title("Create a letter")
 show_flash()
@@ -35,7 +40,7 @@ with db() as session:
     if message := backup.warning(session):
         st.caption(f"⚠️ {message}")
 
-    # the PDF made by the last "Create PDF", ready to download
+    # the files made by the last "Download softcopy", ready to download
     if last := st.session_state.get("last_generated"):
         made = session.get(Document, last)
         path = archive.absolute(made.pdf_file) if made else None
@@ -58,94 +63,65 @@ with db() as session:
                     key="download_last_word",
                 )
 
-    # a recipient or project added with the box below is selected on the next
-    # run (it has to happen before the pickers are drawn)
-    if new_recipient := st.session_state.pop("_new_recipient", None):
-        st.session_state["send_recipient"] = new_recipient
-    if new_project := st.session_state.pop("_new_project", None):
-        st.session_state["send_project"] = new_project
+    # ---- the three choices (the email ones are switched off for now) -----------
+    choice = st.session_state.get("send_choice", LETTER_CHOICE)
+    if not sending.EMAIL_CHOICES_ENABLED:
+        choice = LETTER_CHOICE  # whatever the session remembers
+    for column, (key, label) in zip(st.columns(3), CHOICES.items(), strict=True):
+        column.button(
+            label,
+            key=f"choice_{key}",
+            type="primary" if key == choice else "secondary",
+            icon=":material/check_circle:" if key == choice else None,
+            disabled=key != LETTER_CHOICE and not sending.EMAIL_CHOICES_ENABLED,
+            width="stretch",
+            on_click=st.session_state.update,
+            args=({"send_choice": key},),
+        )
+    if not sending.EMAIL_CHOICES_ENABLED:
+        st.caption("Sending email is switched off for now.")
+    if choice != LETTER_CHOICE:
+        st.info("Sending email is not available yet.")
+        st.stop()
+
+    # ---- nothing to pick: point to the page where they are added ---------------
+    recipients = directory.list_recipients(session)
+    projects = directory.list_projects(session)
+    if not recipients:
+        st.info("Add a recipient first, on the **Projects and recipients** page.")
+    if not projects:
+        st.info("Add a project first, on the **Projects and recipients** page.")
+    if not recipients or not projects:
+        st.stop()
 
     # ---- 1. date ---------------------------------------------------------------
     date = st.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
 
     # ---- 2. recipient (optional) --------------------------------------------------
-    recipients = directory.list_recipients(session)
-    recipient = None
-    if recipients:
-        recipient_names = {r.id: r.name for r in recipients}
-        if st.session_state.get("send_recipient") not in recipient_names:
-            st.session_state.pop("send_recipient", None)
-        recipient_id = st.selectbox(
-            "Recipient",
-            list(recipient_names),
-            index=None,
-            placeholder="Choose a recipient",
-            format_func=recipient_names.get,
-            key="send_recipient",
-        )
-        recipient = next((r for r in recipients if r.id == recipient_id), None)
-    else:
-        st.info("Add a recipient first (with the box below).")
+    recipient_names = {r.id: r.name for r in recipients}
+    if st.session_state.get("send_recipient") not in recipient_names:
+        st.session_state.pop("send_recipient", None)
+    recipient_id = st.selectbox(
+        "Recipient",
+        list(recipient_names),
+        index=None,
+        placeholder="Choose a recipient",
+        format_func=recipient_names.get,
+        key="send_recipient",
+    )
+    recipient = next((r for r in recipients if r.id == recipient_id), None)
 
     # ---- 3. project (every project) --------------------------------------------
-    projects = directory.list_projects(session)
-    project = None
-    if projects:
-        project_labels = {p.id: p.name for p in projects}
-        if st.session_state.get("send_project") not in project_labels:
-            st.session_state.pop("send_project", None)
-        project_id = st.selectbox(
-            "Project",
-            list(project_labels),
-            format_func=project_labels.get,
-            key="send_project",
-        )
-        project = next(p for p in projects if p.id == project_id)
-    else:
-        st.info("Add at least one project first (with the box below).")
-
-    # ---- add a recipient or project without leaving this screen ----------------
-    with st.expander("Add a new recipient or project"):
-        recipient_tab, project_tab = st.tabs(["New recipient", "New project"])
-        with recipient_tab, st.form("quick_recipient", clear_on_submit=True):
-            r_name = st.text_input("Recipient name")
-            r_address = st.text_area("Address (optional)")
-            if st.form_submit_button("Add recipient"):
-                try:
-                    new_recipient = directory.create_recipient(
-                        session, r_name, r_address
-                    )
-                    session.commit()
-                except ValueError as e:
-                    session.rollback()
-                    st.error(str(e))
-                else:
-                    st.session_state["_new_recipient"] = new_recipient.id
-                    flash(
-                        "success", f"Recipient {new_recipient.name} added and selected."
-                    )
-                    st.rerun()
-        with project_tab, st.form("quick_project", clear_on_submit=True):
-            p_name = st.text_input("Project name")
-            p_code = st.text_input("Project code (used in the reference number)")
-            p_values = {
-                d.key: render_custom_field(d, key="quick")
-                for d in custom_fields.list_definitions(session, "project")
-            }
-            if st.form_submit_button("Add project"):
-                try:
-                    new = directory.create_project(
-                        session, p_name, p_code, "", p_values
-                    )
-                    session.commit()
-                    st.session_state["_new_project"] = new.id
-                    flash("success", f"Project {new.name} added and selected.")
-                    st.rerun()
-                except ValueError as e:
-                    session.rollback()
-                    st.error(str(e))
-    if project is None:
-        st.stop()
+    project_labels = {p.id: p.name for p in projects}
+    if st.session_state.get("send_project") not in project_labels:
+        st.session_state.pop("send_project", None)
+    project_id = st.selectbox(
+        "Project",
+        list(project_labels),
+        format_func=project_labels.get,
+        key="send_project",
+    )
+    project = next(p for p in projects if p.id == project_id)
 
     # ---- 4. subject ------------------------------------------------------------
     types = {t.id: t for t in mts.list_message_types(session)}
@@ -251,12 +227,13 @@ with db() as session:
         st.stop()
     st.text_input("Subject line", value=rendered.subject, disabled=True)
     st.caption(
-        f"Reference number: {suggested_ref} (confirmed when you press Create PDF)"
+        f"Reference number: {suggested_ref} (confirmed when you press Download softcopy)"
     )
 
     # ---- preview and create ----------------------------------------------------
     fingerprint = sending.fingerprint(draft)
-    if st.button("Preview PDF"):
+    if st.button("Preview PDF", key="preview_letter"):
+        st.session_state.pop("preview", None)  # never keep an older one
         with st.spinner("Creating the PDF..."), tempfile.TemporaryDirectory() as tmp:
             try:
                 _, files = sending.preview(session, draft, Path(tmp))
@@ -267,27 +244,13 @@ with db() as session:
                     fingerprint,
                     files.pdf_path.read_bytes() if files.pdf_path else None,
                     files.pdf_error,
-                    word_bytes(files.docx_path),  # inside the temporary folder
                 )
     preview = st.session_state.get("preview")
     if preview and preview[0] == fingerprint:
         if preview[1]:
             st.pdf(preview[1], height=640, key="preview_pdf")
-            st.download_button(
-                "Download the preview PDF", preview[1], "preview.pdf", "application/pdf"
-            )
         else:
             st.error(f"The PDF could not be created: {preview[2]}")
-        if preview[3]:
-            st.download_button(
-                "Download the Word file to edit",
-                preview[3],
-                "letter.docx",
-                WORD_MIME,
-                help="To change the letter by hand. Edits made in Word are not "
-                "saved back here: print or send that file yourself.",
-                key="download_preview_word",
-            )
     elif preview:
         st.caption(
             "The letter changed since the last preview. Press Preview PDF again."
@@ -297,9 +260,7 @@ with db() as session:
     if st.session_state.get("confirm_duplicate"):
         allow_again = st.checkbox("Create it again anyway")
 
-    wants_create = st.button("Create PDF", type="primary")
-
-    if wants_create:
+    if st.button("Download softcopy", type="primary", key="download_softcopy"):
         with st.spinner("Creating the PDF..."):
             try:
                 doc = sending.send(session, draft, allow_duplicate=allow_again)
@@ -311,9 +272,14 @@ with db() as session:
                 st.error(str(e))
                 st.stop()
         st.session_state.pop("last_generated", None)
+        st.session_state.pop("preview", None)  # its reference number is now taken
         if doc.status == "generated":
             st.session_state["last_generated"] = doc.id
-            flash("success", f"PDF created and archived. Reference {doc.ref}.")
+            flash(
+                "success",
+                f"PDF created and archived. Reference {doc.ref}. "
+                "The download buttons are at the top of the page.",
+            )
         else:
             flash(
                 "error",

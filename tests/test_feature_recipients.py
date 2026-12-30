@@ -451,7 +451,7 @@ def test_r1_no_directory_tab_dialog_form_or_table_says_authority(session, monkey
             assert [m.label for m in at.multiselect]  # the link picker is there
 
 
-def test_r1_the_send_page_quick_add_and_the_explanations_do_not_say_authority(
+def test_r1_the_send_page_has_no_quick_add_and_does_not_say_authority(
     session, monkeypatch
 ):
     _seed_for_pages(session, monkeypatch)
@@ -460,7 +460,7 @@ def test_r1_the_send_page_quick_add_and_the_explanations_do_not_say_authority(
     assert not at.exception
     text_seen = _visible(at)
     assert "authorit" not in text_seen
-    assert "add a new recipient or project" in text_seen
+    assert "add a new recipient or project" not in text_seen
 
 
 def test_r1_no_visible_source_text_says_authority():
@@ -983,8 +983,10 @@ def test_qa_r6_create_a_letter_offers_only_creating_the_letter(session, monkeypa
     labels = [b.label.lower() for b in at.button] + [
         c.label.lower() for c in at.checkbox
     ]
-    assert any("create pdf" in label for label in labels)
-    assert not [label for label in labels if "email" in label or "send" in label]
+    assert any("download softcopy" in label for label in labels)
+    emails = [b for b in at.button if "email" in b.label.lower()]
+    assert emails and all(b.disabled for b in emails)
+    assert not [label for label in labels if "send" in label and "email" not in label]
     assert "email" not in " ".join(t.label.lower() for t in at.text_input)
 
 
