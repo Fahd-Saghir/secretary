@@ -28,7 +28,7 @@ def project_code(project: Project) -> str:
     if not code:
         raise ValueError(
             f"Project '{project.name}' needs a project code: the reference number "
-            f"is {PREFIX}/<project code>/<number>. Set it under Clients and projects."
+            f"is {PREFIX}/<project code>/<number>. Set it under Projects and recipients."
         )
     if not CODE_RE.match(code):
         raise ValueError(

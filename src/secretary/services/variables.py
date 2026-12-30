@@ -23,7 +23,7 @@ YES, NO, INVOICE = "Yes", "No", "Invoice types only"
 
 @dataclass(frozen=True)
 class Variable:
-    name: str  # "ref", "contact.title", ...
+    name: str  # "ref", "recipient.name", ...
     description: str
     example: str
     letter: str = YES
@@ -77,36 +77,24 @@ VARIABLES: tuple[Variable, ...] = (
         for part, example in (("name", name), ("email", f"engineer{n}@example.com"))
     ),
     Variable(
-        "authority.name", "Authority the letter is addressed to", "Sample Authority"
+        "recipient.name", "Recipient the letter is addressed to", "Sample Recipient"
     ),
     Variable(
-        "authority.address",
-        "Authority address (several lines)",
+        "recipient.address",
+        "Recipient address (several lines)",
         "PO Box 1, Sample City",
-    ),
-    Variable("contact.title", "First chosen contact's title", "Plan Drawer"),
-    Variable(
-        "contact.name", "First chosen contact's name (may be empty)", "Sam Carter"
-    ),
-    Variable(
-        "contact.email",
-        "First chosen contact's email (may be empty)",
-        "sam@example.com",
-    ),
-    Variable("contact.role", "Old name of contact.title (still works)", "Plan Drawer"),
-    Variable(
-        "contacts",
-        "All chosen contacts, to loop over",
-        "{% for c in contacts %}{{ c.title }}{% endfor %}",
     ),
     Variable(
         "recipient",
-        "Ready-made recipient block: title - name, authority, address",
-        "Plan Drawer - Sam Carter, Sample Authority, PO Box 1",
+        "Ready-made recipient block: name, then address",
+        "Sample Recipient, PO Box 1, Sample City",
     ),
     Variable("amount", "Invoice amount", "1000", **_INVOICE_ONLY),
     Variable("due_date", "Invoice due date", "2026-12-31", **_INVOICE_ONLY),
 )
+
+# Old names that still work in templates but are not listed.
+ALIASES = frozenset({"authority"})  # the old name of recipient
 
 INVOICE_NAMES = frozenset(v.name for v in VARIABLES if v.letter == INVOICE)
 # project.<key> built-ins; a custom project field cannot use these keys.
@@ -120,7 +108,7 @@ def _top(name: str) -> str:
 
 
 # Names the program fills itself; custom message fields cannot reuse them.
-BUILT_IN_NAMES = frozenset(_top(v.name) for v in VARIABLES) - INVOICE_NAMES
+BUILT_IN_NAMES = (frozenset(_top(v.name) for v in VARIABLES) - INVOICE_NAMES) | ALIASES
 
 
 def allowed_names(place: str, invoice: bool) -> frozenset[str]:
@@ -128,7 +116,8 @@ def allowed_names(place: str, invoice: bool) -> frozenset[str]:
     if place not in PLACES:
         raise ValueError(f"Unknown place: {place}")
     ok = (YES, INVOICE) if invoice else (YES,)
-    return frozenset(_top(v.name) for v in VARIABLES if getattr(v, place) in ok)
+    listed = frozenset(_top(v.name) for v in VARIABLES if getattr(v, place) in ok)
+    return listed | ALIASES
 
 
 def reference_rows(project_fields: list[tuple[str, str, str]]) -> list[dict]:

@@ -26,7 +26,7 @@ def _noc(session, languages=("en", "ar")):
     mt = mts.create_message_type(session, "NOC", *languages)
     for t in mt.templates:
         mts.update_template_texts(
-            session, t, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
+            session, t, "NOC - {{ project.name }}", "Dear {{ recipient.name }}"
         )
     return mt
 
@@ -226,7 +226,7 @@ def test_check_message_type_lists_every_gap(session):
     install_letters("ar")
     for t in mt.templates:
         mts.update_template_texts(
-            session, t, "NOC - {{ project.name }}", "Dear {{ contact.name }}"
+            session, t, "NOC - {{ project.name }}", "Dear {{ recipient.name }}"
         )
     assert mts.check_message_type(mt) == []
     assert mts.ready_languages(mt) == ["en", "ar"]
@@ -289,16 +289,17 @@ def test_render_sample_english(session, tmp_path):
     install_letters("en")
     result = mts.render_sample(session, mt, mt.templates[0], tmp_path / "out")
     assert result.subject == "NOC - Sample Project"
-    assert result.body == "Dear Sam Carter"
+    assert result.body == "Dear Sample Recipient"
     assert result.files.docx_path.exists()
     text = "\n".join(p.text for p in Document(str(result.files.docx_path)).paragraphs)
-    assert "Sample Authority" in text  # the sample recipient block
-    assert "Plan Drawer – Sam Carter" in text
+    assert "Sample Recipient\nPO Box 1\nSample City" in text  # the recipient block
     # PDF needs Word; either way the Word output must be available
     assert result.files.pdf_path is not None or result.files.pdf_error
 
 
-def test_authority_and_contact_fields_are_usable_in_texts(session, tmp_path):
+def test_recipient_fields_and_the_authority_alias_are_usable_in_texts(
+    session, tmp_path
+):
     mt = mts.create_message_type(session, "NOC", "en")
     install_letters("en")
     template = mt.templates[0]
@@ -306,18 +307,24 @@ def test_authority_and_contact_fields_are_usable_in_texts(session, tmp_path):
         session,
         template,
         "{{ authority.name }}",
-        "{{ authority.address }} {{ contact.title }} {{ contact.name }} "
-        "{{ contact.email }} {{ contact.role }}\n{{ recipient }}",
+        "{{ recipient.address }} {{ authority.address }} {{ recipient.name }}"
+        "\n{{ recipient }}",
     )
     assert mts.check_template(mt, template) == []
     result = mts.render_sample(session, mt, template, tmp_path / "out")
-    assert result.subject == "Sample Authority"
-    assert result.body.startswith(
-        "PO Box 1\nSample City Plan Drawer Sam Carter sam@example.com Plan Drawer"
+    assert result.subject == "Sample Recipient"
+    assert result.body == (
+        "PO Box 1\nSample City PO Box 1\nSample City Sample Recipient"
+        "\nSample Recipient\nPO Box 1\nSample City"
     )
-    assert result.body.endswith(
-        "Plan Drawer – Sam Carter\nSample Authority\nPO Box 1\nSample City"
-    )
+
+
+@pytest.mark.parametrize("text", ["{{ contact.name }}", "{{ contacts }}"])
+def test_contact_fields_are_not_ready_to_send(session, text):
+    mt = mts.create_message_type(session, "NOC", "en")
+    install_letters("en")
+    mts.update_template_texts(session, mt.templates[0], "NOC", text)
+    assert mts.check_template(mt, mt.templates[0])
 
 
 @pytest.mark.parametrize("key", ["authority", "recipient"])
@@ -335,9 +342,10 @@ def test_every_listed_placeholder_is_a_known_name():
 
     names = {v.name.split(".")[0] for v in variables.VARIABLES}
     assert names - variables.INVOICE_NAMES <= custom_fields.RESERVED_KEYS
-    assert {"authority.name", "authority.address", "contact.title", "recipient"} <= {
-        v.name for v in variables.VARIABLES
-    }
+    listed = {v.name for v in variables.VARIABLES}
+    assert {"recipient.name", "recipient.address", "recipient"} <= listed
+    assert not any(n.startswith(("authority", "contact")) for n in listed)
+    assert "authority" in custom_fields.RESERVED_KEYS  # the old name stays reserved
 
 
 def test_render_sample_of_an_invoice_fills_amount_and_due_date(session, tmp_path):

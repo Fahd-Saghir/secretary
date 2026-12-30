@@ -535,8 +535,8 @@ def test_r5_a_custom_field_with_a_standard_heading_gets_a_different_column(sessi
 
 
 def _page(pick=None):
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    at.session_state["clients_page_tab"] = "Projects"
+    at = AppTest.from_file(str(PAGES / "directory.py"), default_timeout=30)
+    at.session_state["directory_page_tab"] = "Projects"
     if pick:
         at.session_state["edit_pick_project_0_False"] = pick
     return at.run()

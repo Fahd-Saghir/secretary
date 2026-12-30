@@ -21,15 +21,14 @@ from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload
 
 from secretary.db.models import (
-    Authority,
-    Contact,
     Document,
     MessageTemplate,
     MessageType,
     Project,
+    Recipient,
     _now,
 )
 from secretary.services import (
@@ -44,7 +43,7 @@ from secretary.services import (
     smtp,
 )
 from secretary.services import message_types as mts
-from secretary.services.directory import contact_label, valid_email
+from secretary.services.directory import valid_email
 from secretary.services.settings import SmtpSettings, load_smtp
 
 
@@ -55,8 +54,11 @@ class Draft:
     project: Project
     message_type: MessageType
     language: str
-    contacts: list[Contact]
     date: dt.date
+    # who the letter is addressed to; a letter may have none
+    recipient: Recipient | None = None
+    # addresses to email; empty for a PDF-only letter
+    to: list[str] = field(default_factory=list)
     cc: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)  # invoice amount and due date, if any
     body: str | None = None  # text the user typed; None = use the message type text
@@ -66,9 +68,6 @@ class Draft:
     official: bool = True  # False = the letter is made without the stamp
     # True = email the PDF; False = only make the PDF, archive it and log it
     send_email: bool = True
-    # who the letter is addressed to; `contacts` must belong to this authority.
-    # A PDF-only letter may have neither.
-    authority: Authority | None = None
 
 
 @dataclass
@@ -89,25 +88,16 @@ def _template_for(draft: Draft) -> MessageTemplate:
 
 
 def _check_recipients(draft: Draft) -> None:
-    authority = draft.authority
-    if authority is None:
-        if draft.contacts:
-            raise ValueError("Choose an authority first.")
-    elif authority.archived:
-        raise ValueError(f"The authority '{authority.name}' is archived.")
-    if draft.send_email and not draft.contacts:
-        raise ValueError("Choose at least one contact.")
-    for contact in draft.contacts:
-        label = contact_label(contact)
-        if contact.authority_id != authority.id:
-            raise ValueError(f"{label} is not a contact of {authority.name}.")
-        if contact.archived:
-            raise ValueError(f"{label} is archived.")
-        if draft.send_email and not contact.email:
-            raise ValueError(
-                f"{label} has no email address. Add one under Clients, projects "
-                "and authorities > Authorities, or remove this contact."
-            )
+    recipient = draft.recipient
+    if recipient is not None and recipient.archived:
+        raise ValueError(f"The recipient '{recipient.name}' is archived.")
+    if not draft.send_email:
+        return
+    if not draft.to:
+        raise ValueError("Enter at least one email address.")
+    for address in draft.to:
+        if not valid_email(address):
+            raise ValueError(f"To: '{address}' is not a valid email address.")
 
 
 def _validate(session: Session, draft: Draft) -> MessageTemplate:
@@ -135,7 +125,7 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     params = invoices.parse_params(mt, draft.params, draft.date)
     context = documents.build_context(
         draft.project,
-        draft.contacts,
+        draft.recipient,
         draft.date,
         ref,
         "",
@@ -143,7 +133,6 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
         params,
         draft.language,
         draft.official,
-        draft.authority,
     )
     # Project fields added after this project was created have no value yet.
     for definition in custom_fields.list_definitions(session, "project"):
@@ -193,11 +182,11 @@ def preview(
 def fingerprint(draft: Draft) -> str:
     """Identifies "the same message", so the screen can warn about a double send."""
     key = [
-        draft.authority.id if draft.authority else None,
+        draft.recipient.id if draft.recipient else None,
         draft.project.id,
         draft.message_type.id,
         draft.language,
-        sorted(c.id for c in draft.contacts),
+        sorted(draft.to),
         sorted(draft.cc),
         draft.date.isoformat(),
         {k: str(v) for k, v in draft.params.items()},
@@ -226,18 +215,18 @@ DUPLICATE_WINDOW = dt.timedelta(minutes=5)
 
 
 def _emails(draft: Draft) -> list[str]:
-    return list(dict.fromkeys(c.email for c in draft.contacts if c.email))
+    return list(dict.fromkeys(draft.to)) if draft.send_email else []
 
 
 def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
-    same_authority = (
-        Document.authority_id == draft.authority.id
-        if draft.authority
-        else Document.authority_id.is_(None)
+    same_recipient = (
+        Document.recipient_id == draft.recipient.id
+        if draft.recipient
+        else Document.recipient_id.is_(None)
     )
     recent = session.scalars(
         select(Document).where(
-            same_authority,
+            same_recipient,
             Document.project_id == draft.project.id,
             Document.message_type_id == draft.message_type.id,
             Document.status != "failed",
@@ -300,8 +289,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         message_type_id=draft.message_type.id,
         client_name=draft.project.client_name,
         project_id=draft.project.id,
-        authority_id=draft.authority.id if draft.authority else None,
-        contacts=list(draft.contacts),
+        recipient_id=draft.recipient.id if draft.recipient else None,
         language=draft.language,
         doc_date=draft.date,
         params=rendered.params,
@@ -397,8 +385,7 @@ def recent_documents(
         .options(
             joinedload(Document.message_type),
             joinedload(Document.project),
-            joinedload(Document.authority),
-            selectinload(Document.contacts),
+            joinedload(Document.recipient),
         )
         .order_by(Document.created_at.desc(), Document.id.desc())
         .limit(limit)
