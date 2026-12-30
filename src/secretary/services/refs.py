@@ -82,8 +82,8 @@ def suggest_ref(session: Session, project: Project) -> str:
 def reserve_ref(session: Session, project: Project) -> str:
     """Take the project's next free ref. Each number is taken with a single
     UPDATE, so two callers never get the same one, and a number whose ref
-    already exists (e.g. two projects sharing a code) is skipped. The caller
-    must commit; a reserved ref is never handed out again."""
+    already exists (e.g. two projects sharing a code) is skipped. The number is
+    kept when the caller commits and is free again after a rollback."""
     code = project_code(project)
     session.execute(
         insert(ProjectRefSequence)

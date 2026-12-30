@@ -22,6 +22,7 @@ from secretary.services import (
     custom_fields,
     documents,
     sending,
+    uploads,
     variables,
     word_copy,
 )
@@ -168,7 +169,7 @@ def render_custom_field(definition: CustomFieldDef, current: str = "", key: str 
     return st.text_input(label, value=value, key=widget_key)
 
 
-WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+WORD_MIME = uploads.MIME["docx"]
 
 
 def word_bytes(source) -> bytes | None:
@@ -208,8 +209,8 @@ def show_variable_reference(session: Session, key: str) -> None:
     )
 
 
-def show_document_details(doc: Document) -> None:
-    """Status, recipient, text and downloads for one sent (or failed) document."""
+def show_document_details(session: Session, doc: Document) -> None:
+    """Status, recipient, text, downloads and uploaded files of one letter."""
     st.write(f"**Status:** {sending.STATUS_LABELS.get(doc.status, doc.status)}")
     if doc.status == "pending":
         st.warning(
@@ -244,3 +245,63 @@ def show_document_details(doc: Document) -> None:
             WORD_MIME,
             key=f"Download Word file_{doc.id}",
         )
+    _show_uploads(session, doc)
+
+
+def _size_text(size: int) -> str:
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    return f"{max(1, round(size / 1024))} KB"
+
+
+def _show_uploads(session: Session, doc: Document) -> None:
+    """The files uploaded to a letter, and the picker to add one. They cannot be
+    deleted: the letter's record only ever grows."""
+    files = uploads.list_uploads(session, doc)
+    if files:
+        st.markdown("**Uploaded files**")
+    else:
+        st.caption("No files uploaded yet.")
+    for item in files:
+        st.text(
+            f"{item.original_name} ({_size_text(item.size)}, "
+            f"{item.uploaded_at:%d/%m/%Y %H:%M})"
+        )
+        path = archive.absolute(item.file)
+        if path.exists():
+            st.download_button(
+                "Download",
+                data=path.read_bytes,
+                file_name=item.original_name,
+                mime=uploads.MIME[path.suffix.lstrip(".").lower()],
+                key=f"upload_get_{item.id}",
+            )
+        else:
+            st.caption("This file is missing from the archive.")
+    chosen = st.file_uploader(
+        "Add a file to this letter (PDF, Word, JPG or PNG, up to 20 MB)",
+        type=list(uploads.MIME),
+        max_upload_size=20,
+        key=f"upload_{doc.id}_{st.session_state.get('_gen', 0)}",
+    )
+    if st.button("Upload", key=f"upload_do_{doc.id}"):
+        _upload_chosen(session, doc, chosen)
+    st.caption("Uploaded files cannot be deleted.")
+
+
+def _upload_chosen(session: Session, doc: Document, chosen) -> None:
+    if chosen is None:
+        st.error("Choose a file first.")
+        return
+    # Streamlit can stop a run at any st call, so remember stored files in a plain
+    # set, fetched before the upload: a double click must not store a file twice.
+    stored = st.session_state.setdefault("_stored_uploads", set())
+    if chosen.file_id not in stored:
+        try:
+            uploads.add_upload(session, doc, chosen.name, chosen.getvalue())
+        except ValueError as e:
+            st.error(str(e))
+            return
+        stored.add(chosen.file_id)  # no st call between the commit and this line
+    flash("success", f"The file was added to {doc.ref}.")
+    st.rerun()

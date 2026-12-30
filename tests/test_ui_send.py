@@ -570,14 +570,14 @@ def test_a_failed_preview_shows_the_error_and_writes_nothing(plain_data, monkeyp
     assert _engine_counts() == 0
 
 
-def test_a_failed_softcopy_leaves_a_failed_row_and_no_download(plain_data, monkeypatch):
+def test_a_failed_softcopy_writes_nothing_and_offers_no_download(
+    plain_data, monkeypatch
+):
     _failing_conversion(monkeypatch)
     at = _plain_page()
     _download_softcopy(at)
     assert not at.exception
+    assert any("Nothing was saved." in e.value for e in at.error)
+    assert any("Word crashed" in e.value for e in at.error)
     assert not at.get("download_button")
-    engine = make_engine()
-    with session_scope(engine) as s:
-        doc = s.scalars(select(Document)).one()
-        assert (doc.status, doc.ref) == ("failed", "SRM/R18/001")
-    engine.dispose()
+    assert _engine_counts() == 0

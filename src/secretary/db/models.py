@@ -185,9 +185,9 @@ class ProjectRefSequence(Base):
 
 
 class Document(Base):
-    """One send attempt: what was sent, to whom, and what happened. This is
-    also the send log. A row is written (with its ref) before anything is
-    rendered or sent, so a ref number is never lost or reused."""
+    """One letter: what it says, to whom, and what happened to it. This is also
+    the send log. A row is written once the letter's files exist, together with
+    its ref, so a letter that could not be made leaves nothing behind."""
 
     __tablename__ = "document"
     __table_args__ = (
@@ -219,8 +219,9 @@ class Document(Base):
     bcc_address: Mapped[str] = mapped_column(String(320), default="")
     # An official letter carries the company stamp; an unofficial one does not.
     official: Mapped[bool] = mapped_column(default=True, server_default="1")
-    # pending (in progress or interrupted), sent, partial (some recipients
-    # refused) or failed
+    # generated (the files exist), sent, partial (some recipients refused) or
+    # uncertain. pending (an email in progress or interrupted) and failed are
+    # now only for emails and for rows written by older versions.
     status: Mapped[str] = mapped_column(String(20), default="pending")
     error: Mapped[str] = mapped_column(Text, default="")
     docx_file: Mapped[str] = mapped_column(String(500), default="")
@@ -231,6 +232,22 @@ class Document(Base):
     message_type: Mapped[MessageType] = relationship()
     project: Mapped[Project] = relationship()
     recipient: Mapped[Recipient | None] = relationship()
+
+
+class DocumentFile(Base):
+    """A file uploaded to a letter, such as the signed scan. Letters and their
+    uploads are never deleted."""
+
+    __tablename__ = "document_file"
+    __table_args__ = (Index("ix_document_file_document", "document_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id"))
+    # path relative to the archive root, with forward slashes
+    file: Mapped[str] = mapped_column(String(500), unique=True)
+    original_name: Mapped[str] = mapped_column(String(255))  # as the user named it
+    size: Mapped[int]  # bytes
+    uploaded_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
 
 class Invoice(Base):

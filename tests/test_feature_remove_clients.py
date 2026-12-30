@@ -756,7 +756,7 @@ def test_r7_the_client_tables_and_column_are_gone_and_foreign_keys_hold(old_engi
 
 def test_r7_start_up_makes_a_backup_first(old_engine, tmp_path):
     init_db(old_engine)
-    backup = tmp_path / "old.db.before-0013.bak"
+    backup = tmp_path / "old.db.before-0014.bak"
     assert backup.exists()
     copy = make_engine(backup)
     assert _rows(copy, "SELECT count(*) FROM client") == [(3,)]
@@ -781,7 +781,7 @@ def test_r7_a_failure_inside_the_upgrade_leaves_the_old_database_intact(old_engi
     with old_engine.begin() as conn:  # after the cause is removed a retry works
         _sql(conn, "DROP TABLE blocker")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0013",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
 
 
 def test_r7_going_back_is_not_supported(old_engine):

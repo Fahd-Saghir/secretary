@@ -269,23 +269,15 @@ with db() as session:
                 flash("error", str(e))
                 st.rerun()
             except ValueError as e:
-                st.error(str(e))
+                st.error(f"Nothing was saved. The letter was not created.\n\n{e}")
                 st.stop()
-        st.session_state.pop("last_generated", None)
         st.session_state.pop("preview", None)  # its reference number is now taken
-        if doc.status == "generated":
-            st.session_state["last_generated"] = doc.id
-            flash(
-                "success",
-                f"PDF created and archived. Reference {doc.ref}. "
-                "The download buttons are at the top of the page.",
-            )
-        else:
-            flash(
-                "error",
-                f"Not created: {doc.error} Reference {doc.ref} was used and is "
-                "marked as failed in the Send log.",
-            )
+        st.session_state["last_generated"] = doc.id
+        flash(
+            "success",
+            f"PDF created and archived. Reference {doc.ref}. "
+            "The download buttons are at the top of the page.",
+        )
         st.session_state["confirm_duplicate"] = False
         st.session_state.pop("_auto_backup_checked", None)  # back up soon if due
         st.session_state["nonce"] += 1

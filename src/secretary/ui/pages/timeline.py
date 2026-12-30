@@ -5,9 +5,10 @@ import streamlit as st
 
 from secretary.services import directory, invoices, sending, timeline
 from secretary.services import message_types as mts
-from secretary.ui.common import db, show_document_details
+from secretary.ui.common import db, show_document_details, show_flash
 
 st.title("Timeline")
+show_flash()
 st.caption(
     "Everything sent, or only what went for one project. Click a column heading to "
     "sort; use the filters to narrow it down."
@@ -90,4 +91,4 @@ with db() as session:
         for doc, _ in rows
     }
     chosen = st.selectbox("Open", list(labels), format_func=labels.get)
-    show_document_details(next(doc for doc, _ in rows if doc.id == chosen))
+    show_document_details(session, next(doc for doc, _ in rows if doc.id == chosen))
