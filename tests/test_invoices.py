@@ -12,21 +12,21 @@ TODAY = dt.date(2026, 12, 4)
 
 @pytest.fixture
 def world(session):
-    client = directory.create_client(session, "Acme", "ACME")
-    other = directory.create_client(session, "Beta", "BETA")
-    project = directory.create_project(session, client, "Tower", "R18")
-    other_project = directory.create_project(session, other, "Mall", "M1")
+    project = directory.create_project(
+        session, "Tower", "R18", details={"client_name": "Acme"}
+    )
+    other_project = directory.create_project(session, "Mall", "M1")
     mt = mts.create_message_type(session, "Invoice", "en", tracked_as_invoice=True)
-    return client, project, other_project, mt
+    return project, other_project, mt
 
 
 def _invoice(session, world, n, amount, due, project=None):
-    _, default_project, _, mt = world
+    default_project, _, mt = world
     project = project or default_project
     doc = Document(
         ref=f"R{n}",
         message_type_id=mt.id,
-        client_id=project.clients[0].id,
+        client_name=project.client_name,
         project_id=project.id,
         language="en",
         doc_date=dt.date(2026, 11, 1),
@@ -39,7 +39,7 @@ def _invoice(session, world, n, amount, due, project=None):
 
 
 def test_parse_params_validation(world):
-    mt = world[3]
+    mt = world[2]
     issued = dt.date(2026, 11, 1)
     assert invoices.parse_params(
         mt, {"amount": "1,250.50", "due_date": dt.date(2027, 1, 2)}, issued
@@ -65,7 +65,7 @@ def test_parse_params_validation(world):
 
 
 def test_due_on_the_invoice_date_is_allowed(world):
-    mt = world[3]
+    mt = world[2]
     day = dt.date(2026, 11, 1)
     assert invoices.parse_params(mt, {"amount": "1", "due_date": day}, day) == {
         "amount": "1",
@@ -99,7 +99,7 @@ def test_status_from_dates(session, world):
 
 
 def test_only_tracked_types_create_invoices(session, world):
-    mt = world[3]
+    mt = world[2]
     mts.update_message_type(session, mt, mt.name, "", False)
     assert _invoice(session, world, 1, "100", "") is None
 
@@ -108,7 +108,7 @@ def test_totals_and_filters(session, world):
     _invoice(session, world, 1, "100.25", "2026-12-31")
     _invoice(session, world, 2, "200", "2026-12-01")  # overdue
     paid = _invoice(session, world, 3, "999", "2026-11-20")
-    _invoice(session, world, 4, "50", "2026-12-10", project=world[2])  # other client
+    _invoice(session, world, 4, "50", "2026-12-10", project=world[1])  # other project
     invoices.mark_paid(session, paid, TODAY, TODAY)
 
     everything = invoices.list_invoices(session, TODAY)
@@ -118,8 +118,8 @@ def test_totals_and_filters(session, world):
         "overdue": Decimal(200),
         "overdue_count": 1,
     }
-    acme = invoices.list_invoices(session, TODAY, client_id=world[0].id)
-    assert {i.document.ref for i in acme} == {"R1", "R2", "R3"}
+    tower = invoices.list_invoices(session, TODAY, project_id=world[0].id)
+    assert {i.document.ref for i in tower} == {"R1", "R2", "R3"}
     assert [
         i.document.ref for i in invoices.list_invoices(session, TODAY, state="overdue")
     ] == ["R2"]
@@ -129,7 +129,7 @@ def test_totals_and_filters(session, world):
     assert {
         i.document.ref for i in invoices.list_invoices(session, TODAY, state="sent")
     } == {"R1", "R4"}
-    by_project = invoices.list_invoices(session, TODAY, project_id=world[2].id)
+    by_project = invoices.list_invoices(session, TODAY, project_id=world[1].id)
     assert [i.document.ref for i in by_project] == ["R4"]
 
 

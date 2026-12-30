@@ -52,8 +52,9 @@ def setup(session, smtp_server):
             bcc_address="archive@test.com",
         ),
     )
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Marina Tower", "R18")
+    project = directory.create_project(
+        session, "Marina Tower", "R18", details={"client_name": "Acme"}
+    )
     authority = directory.create_authority(session, "SEWA", "PO Box 1\nSharjah")
     contact = directory.create_contact(
         session, authority, "Plan Drawer", "Sam Carter", "sam@x.com"
@@ -71,7 +72,6 @@ def setup(session, smtp_server):
     session.commit()
 
     draft = sending.Draft(
-        client=client,
         project=project,
         message_type=mt,
         language="en",
@@ -100,7 +100,7 @@ def test_successful_send_attaches_pdf_bcc_archives_and_logs(session, setup):
 
     assert archive.absolute(doc.docx_file).exists()
     assert archive.absolute(doc.pdf_file).exists()
-    assert doc.docx_file == "Acme/Marina Tower/2026/SRM_R18_001.docx"
+    assert doc.docx_file == "Marina Tower/2026/SRM_R18_001.docx"
 
 
 def test_pdf_only_archives_and_logs_without_emailing(session, setup, monkeypatch):
@@ -214,7 +214,7 @@ def test_pdf_failure_is_logged_and_nothing_is_sent(session, setup, monkeypatch):
 
 def test_existing_archive_file_is_never_overwritten(session, setup):
     _, draft = setup
-    path = archive.absolute("Acme/Marina Tower/2026/SRM_R18_001.docx")
+    path = archive.absolute("Marina Tower/2026/SRM_R18_001.docx")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"precious")
     doc = sending.send(session, draft)
@@ -248,13 +248,6 @@ def test_edited_text_is_what_gets_sent_and_logged(session, setup):
     assert "Custom words" in _letter_text(doc)
 
 
-def test_client_address_is_in_the_rendered_letter(session, setup):
-    _, draft = setup
-    draft.client.address = "Dubai\nUAE"
-    rendered = sending.render(session, draft, "R1")
-    assert rendered.context["client"]["address"] == "Dubai\nUAE"
-
-
 def test_the_recipient_block_is_in_the_rendered_letter(session, setup):
     _, draft = setup
     text = _letter_text(sending.send(session, draft))
@@ -286,7 +279,7 @@ def test_validation_rules(session, setup):
     bad = sending.Draft(**{**draft.__dict__, "language": "fr"})
     with pytest.raises(ValueError, match="no fr version"):
         sending.render(session, bad, "R")
-    directory.set_archived(session, draft.client, True)
+    directory.set_archived(session, draft.project, True)
     with pytest.raises(ValueError, match="active"):
         sending.render(session, draft, "R")
 
@@ -399,12 +392,21 @@ def test_recent_documents_load_the_authority_and_contacts(session, setup):
 
 def test_a_letter_can_be_sent_without_a_client_or_any_links(session, setup):
     _, draft = setup
-    loose = directory.create_project(session, None, "Loose", "L1")
-    draft.client, draft.project = None, loose
+    loose = directory.create_project(session, "Loose", "L1")
+    draft.project = loose
     doc = sending.send(session, draft)
-    assert (doc.status, doc.client_id, doc.ref) == ("sent", None, "SRM/L1/001")
-    assert doc.docx_file.startswith("No client/Loose/")
+    assert (doc.status, doc.client_name, doc.ref) == ("sent", "", "SRM/L1/001")
+    assert doc.docx_file.startswith("Loose/2026/")
     assert sending.send(session, draft, allow_duplicate=True).ref == "SRM/L1/002"
+
+
+def test_a_letter_keeps_the_client_it_was_made_with(session, setup):
+    _, draft = setup
+    doc = sending.send(session, draft)
+    assert doc.client_name == "Acme"
+    draft.project.client_name = "Beta"
+    session.commit()
+    assert doc.client_name == "Acme"
 
 
 def test_one_ready_language_is_enough(session, setup):
@@ -420,8 +422,8 @@ def test_one_ready_language_is_enough(session, setup):
 
 def test_multiline_value_cannot_break_the_subject(session, setup):
     _, draft = setup
-    draft.client.name = "Acme\r\nBcc: evil@x.com"
-    draft.message_type.templates[0].subject_template = "NOC {{ client.name }}"
+    draft.project.client_name = "Acme\r\nBcc: evil@x.com"
+    draft.message_type.templates[0].subject_template = "NOC {{ project.client }}"
     assert sending.render(session, draft, "R").subject == "NOC Acme Bcc: evil@x.com"
 
 
@@ -465,8 +467,8 @@ def test_safe_name(raw, expected):
 
 
 def test_relative_paths_use_year_and_sanitised_names():
-    docx, pdf = archive.relative_paths("A/B", "P:1", dt.date(2027, 1, 2), "R/9")
-    assert docx == "A_B/P_1/2027/R_9.docx" and pdf == "A_B/P_1/2027/R_9.pdf"
+    docx, pdf = archive.relative_paths("P:1", dt.date(2027, 1, 2), "R/9")
+    assert docx == "P_1/2027/R_9.docx" and pdf == "P_1/2027/R_9.pdf"
 
 
 def test_identical_message_within_minutes_is_refused_unless_confirmed(session, setup):

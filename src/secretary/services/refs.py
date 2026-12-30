@@ -18,7 +18,6 @@ from secretary.services.archive import MAX_PART
 
 PREFIX = "SRM"
 WIDTH = 3
-ABBREVIATION_RE = re.compile(r"^[\w-]+$")
 # The code ends up inside the reference and in file names.
 CODE_RE = re.compile(r"^[\w.-]+$")
 MAX_SKIPS = 10_000

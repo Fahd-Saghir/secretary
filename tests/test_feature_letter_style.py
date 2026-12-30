@@ -106,7 +106,7 @@ def test_r1_every_required_variable_has_a_row():
     names = {v.name for v in variables.VARIABLES}
     wanted = {
         "ref", "date", "date_long", "date_iso", "subject", "body", "official",
-        "client.name", "project.name", "project.code", "project.notes",
+        "project.client", "project.name", "project.code", "project.notes",
         "authority.name", "authority.address", "contact.title", "contact.name",
         "contact.email", "contacts", "recipient", "amount", "due_date",
     }  # fmt: skip
@@ -723,8 +723,7 @@ def test_r4_a_sent_letter_does_not_change_when_the_style_changes(
     monkeypatch.setattr(documents, "word_available", lambda: False)
     fake_pdf_engine(monkeypatch)
     mts.store_letter_template("en", HTML_LETTER.encode(), "html")
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
+    project = directory.create_project(session, "Tower", "R18")
     authority = directory.create_authority(session, "SEWA", "PO Box 1")
     contact = directory.create_contact(session, authority, "Planner", "Sam", "")
     mt = mts.create_message_type(session, "NOC", "en")
@@ -735,7 +734,7 @@ def test_r4_a_sent_letter_does_not_change_when_the_style_changes(
 
     def make():
         draft = sending.Draft(
-            client=client, project=project, message_type=mt, language="en",
+            project=project, message_type=mt, language="en",
             authority=authority, contacts=[contact], date=TODAY, send_email=False,
         )  # fmt: skip
         return sending.send(session, draft, allow_duplicate=True)
@@ -772,8 +771,7 @@ def test_r4_a_stamp_that_no_longer_fits_stops_before_a_ref_is_used(
     mts.store_letter_template("en", HTML_LETTER.encode(), "html")
     letter_style.save_style(session, "en", stamp_style(), mts.letter_path("en"))
     session.commit()
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
+    project = directory.create_project(session, "Tower", "R18")
     mt = mts.create_message_type(session, "NOC", "en")
     mts.update_template_texts(session, mt.templates[0], "NOC", "Text")
     session.commit()
@@ -781,7 +779,7 @@ def test_r4_a_stamp_that_no_longer_fits_stops_before_a_ref_is_used(
     style.stamp_width_mm = 500  # saved by hand, behind the service's back
     session.commit()
     draft = sending.Draft(
-        client=client, project=project, message_type=mt, language="en",
+        project=project, message_type=mt, language="en",
         contacts=[], date=TODAY, send_email=False,
     )  # fmt: skip
     with pytest.raises(documents.RenderError, match="outside the page"):
@@ -975,8 +973,7 @@ def test_ui_r2_send_page_hides_the_switch_caption_with_an_app_stamp():
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
-        client = directory.create_client(s, "Acme")
-        directory.create_project(s, client, "Tower", "R18")
+        directory.create_project(s, "Tower", "R18")
         authority = directory.create_authority(s, "SEWA", "PO Box 1")
         directory.create_contact(s, authority, "Planner", "Sam", "sam@x.com")
         mt = mts.create_message_type(s, "NOC", "en")

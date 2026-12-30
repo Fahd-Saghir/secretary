@@ -1,8 +1,8 @@
-"""Import and export of clients, projects, authorities and their contacts as one
-Excel workbook.
+"""Import and export of projects, authorities and their contacts as one Excel
+workbook.
 
 The same layout is used both ways: export a workbook, edit it in Excel, import
-it again. Rows are matched by name (client, project, authority) or by authority,
+it again. Rows are matched by name (project, authority) or by authority,
 title and name (contact), so an import adds new records and updates existing
 ones; it never deletes. Nothing is imported unless every row is valid, except
 that a bad row on the Authority contacts sheet is skipped and reported.
@@ -18,28 +18,30 @@ from dataclasses import dataclass, field
 from openpyxl import Workbook, load_workbook
 from sqlalchemy.orm import Session
 
-from secretary.db.models import Authority, Client, MessageType, Project
+from secretary.db.models import Authority, MessageType, Project
 from secretary.services import custom_fields, directory, documents
 from secretary.services import message_types as mts
 
-CLIENT_COLUMNS = ["Name", "Abbreviation", "Address", "Notes"]
-# Links are written once: client-project on Projects, and client-authority and
-# project-authority on Authorities. Several names in one cell are separated by ";".
-AUTHORITY_COLUMNS = ["Name", "Address", "Clients", "Projects"]
+# Project-authority links are written once, on Authorities. Several names in one
+# cell are separated by ";".
+AUTHORITY_COLUMNS = ["Name", "Address", "Projects"]
 AUTHORITY_CONTACT_COLUMNS = ["Authority", "Name", "Title", "Email"]
 PROJECT_COLUMNS = [
     "Name",
     "Code",
     "Status",
     "Notes",
-    "Clients",
     *directory.PROJECT_DETAILS.values(),
 ]
 MESSAGE_TYPE_COLUMNS = ["Name", "Language", "Subject", "Text", "Invoice", "Default CC"]
-SHEETS = ("Clients", "Projects", "Authorities", "Authority contacts", "Message types")
+SHEETS = ("Projects", "Authorities", "Authority contacts", "Message types")
 OLD_FORMAT_MESSAGE = (
     "This workbook has the old Contacts sheet. Export a fresh workbook from this "
     "page and copy your changes into it."
+)
+OLD_CLIENTS_NOTE = (
+    "Clients are no longer kept as separate records: the Clients sheet and "
+    "Clients columns were ignored."
 )
 MAX_BYTES = 10 * 1024 * 1024
 
@@ -50,6 +52,7 @@ class ImportReport:
     updated: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SHEETS, 0))
     errors: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)  # contact rows left out
+    notes: list[str] = field(default_factory=list)  # things ignored on purpose
 
     @property
     def ok(self) -> bool:
@@ -94,33 +97,21 @@ def _write(sheet, header: list[str], rows: list[list]) -> None:
 
 def field_header(definition) -> str:
     """A project field's column title; never equal to a standard column."""
-    taken = {c.casefold() for c in PROJECT_COLUMNS}
+    # "Clients" is no longer a column, but old workbooks have it as a link column
+    taken = {c.casefold() for c in [*PROJECT_COLUMNS, "Clients"]}
     label = definition.label
     return f"{label} (field)" if label.casefold() in taken else label
 
 
 def export_workbook(session: Session) -> bytes:
-    """Every active client, project, authority and contact, ready to edit and
+    """Every active project, authority and contact, ready to edit and
     re-import."""
     definitions = custom_fields.list_definitions(session, "project")
     book = Workbook()
-    clients = directory.list_clients(session)
-    _write(
-        book.active,
-        CLIENT_COLUMNS,
-        [[c.name, c.abbreviation, c.address, c.notes] for c in clients],
-    )
-    book.active.title = "Clients"
     join = "; ".join
     authorities = directory.list_authorities(session)
     authority_rows = [
-        [
-            a.name,
-            a.address,
-            join(x.name for x in a.clients),
-            join(x.name for x in a.projects),
-        ]
-        for a in authorities
+        [a.name, a.address, join(x.name for x in a.projects)] for a in authorities
     ]
     contact_rows = [
         [a.name, c.name, c.title, c.email]
@@ -128,13 +119,15 @@ def export_workbook(session: Session) -> bytes:
         for c in directory.list_contacts(session, a)
     ]
     project_rows = [
-        [p.name, p.code, p.status, p.notes, join(x.name for x in p.clients)]
+        [p.name, p.code, p.status, p.notes]
         + [getattr(p, column) for column in directory.PROJECT_DETAILS]
         + [str(p.custom_values.get(d.key, "")) for d in definitions]
         for p in directory.list_projects(session)
     ]
+    projects_sheet = book.active
+    projects_sheet.title = "Projects"
     _write(
-        book.create_sheet("Projects"),
+        projects_sheet,
         PROJECT_COLUMNS + [field_header(d) for d in definitions],
         project_rows,
     )
@@ -194,11 +187,6 @@ def _rows(book, sheet_name: str, required: list[str], errors: list[str]):
             yield number, values
 
 
-def _client_by_name(session: Session, name: str) -> Client | None:
-    row_id = directory.find_duplicate(session, Client.name, name)
-    return session.get(Client, row_id) if row_id else None
-
-
 def _authority_by_name(session: Session, name: str) -> Authority | None:
     row_id = directory.find_duplicate(session, Authority.name, name)
     return session.get(Authority, row_id) if row_id else None
@@ -230,32 +218,6 @@ def _add_links(record, **links) -> None:
         )
 
 
-def _import_clients(session, book, report: ImportReport) -> None:
-    for number, row in _rows(book, "Clients", ["Name"], report.errors):
-        try:
-            client = _client_by_name(session, row["Name"])
-            abbreviation = row.get("Abbreviation", "")
-            notes, address = row.get("Notes", ""), row.get("Address", "")
-            if client:
-                # an empty or missing cell never erases what is stored
-                directory.update_client(
-                    session,
-                    client,
-                    row["Name"],
-                    abbreviation or client.abbreviation,
-                    notes or client.notes,
-                    address=address or client.address,
-                )
-                report.updated["Clients"] += 1
-            else:
-                directory.create_client(
-                    session, row["Name"], abbreviation, notes, address=address
-                )
-                report.created["Clients"] += 1
-        except ValueError as e:
-            report.errors.append(f"Clients row {number}: {e}")
-
-
 def _import_projects(session, book, definitions, report: ImportReport) -> None:
     for number, row in _rows(book, "Projects", ["Name"], report.errors):
         try:
@@ -264,9 +226,6 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                 raise ValueError(
                     f"Status must be one of {', '.join(directory.PROJECT_STATUSES)}."
                 )
-            clients = _linked(
-                row, "Clients", lambda n: _client_by_name(session, n), "client"
-            )
             raw = {
                 d.key: row[field_header(d)]
                 for d in definitions
@@ -295,11 +254,10 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                 report.updated["Projects"] += 1
             else:
                 project = directory.create_project(
-                    session, None, row["Name"], code, notes, raw, details
+                    session, row["Name"], code, notes, raw, details
                 )
                 project.status = status or "active"
                 report.created["Projects"] += 1
-            _add_links(project, clients=clients)
         except ValueError as e:
             report.errors.append(f"Projects row {number}: {e}")
 
@@ -307,9 +265,6 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
 def _import_authorities(session, book, report: ImportReport) -> None:
     for number, row in _rows(book, "Authorities", ["Name"], report.errors):
         try:
-            clients = _linked(
-                row, "Clients", lambda n: _client_by_name(session, n), "client"
-            )
             projects = _linked(
                 row, "Projects", lambda n: _project_by_name(session, n), "project"
             )
@@ -325,7 +280,7 @@ def _import_authorities(session, book, report: ImportReport) -> None:
             else:
                 authority = directory.create_authority(session, row["Name"], address)
                 report.created["Authorities"] += 1
-            _add_links(authority, clients=clients, projects=projects)
+            _add_links(authority, projects=projects)
         except ValueError as e:
             report.errors.append(f"Authorities row {number}: {e}")
 
@@ -416,6 +371,19 @@ def _import_message_types(session, book, report: ImportReport) -> None:
             report.errors.append(f"Message types row {number}: {e}")
 
 
+def _has_old_clients(book) -> bool:
+    """True for a workbook from before clients were removed: it has a Clients
+    sheet, or a Clients link column on Projects or Authorities."""
+    if "Clients" in book.sheetnames:
+        return True
+    for name in ("Projects", "Authorities"):
+        if name in book.sheetnames:
+            header = next(book[name].iter_rows(values_only=True), ())
+            if any(_cell(h).casefold() == "clients" for h in header):
+                return True
+    return False
+
+
 def import_workbook(session: Session, content: bytes) -> ImportReport:
     """Add and update records from an Excel file. If any row is invalid,
     nothing at all is changed and the report lists every problem."""
@@ -431,15 +399,17 @@ def import_workbook(session: Session, content: bytes) -> ImportReport:
     if "Contacts" in book.sheetnames:
         report.errors.append(OLD_FORMAT_MESSAGE)
         return report
-    if not any(name in book.sheetnames for name in SHEETS):
+    has_old_clients = _has_old_clients(book)
+    if not has_old_clients and not any(name in book.sheetnames for name in SHEETS):
         report.errors.append(
-            "The workbook has no Clients, Projects, Authorities, Authority "
-            "contacts or Message types sheet."
+            "The workbook has no Projects, Authorities, Authority contacts or "
+            "Message types sheet."
         )
         return report
+    if has_old_clients:
+        report.notes.append(OLD_CLIENTS_NOTE)
     definitions = custom_fields.list_definitions(session, "project")
     savepoint = session.begin_nested()
-    _import_clients(session, book, report)
     _import_projects(session, book, definitions, report)
     _import_authorities(session, book, report)
     _import_authority_contacts(session, book, report)

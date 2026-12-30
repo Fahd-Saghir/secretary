@@ -371,4 +371,4 @@ def test_sample_subject_is_one_line(session, tmp_path):
 
 def test_directory_unchanged_by_message_types(session):
     # sanity: unrelated services still work in the same session
-    assert directory.create_client(session, "Acme").name == "Acme"
+    assert directory.create_project(session, "Acme").name == "Acme"

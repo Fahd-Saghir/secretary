@@ -25,7 +25,6 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from secretary.db.models import (
     Authority,
-    Client,
     Contact,
     Document,
     MessageTemplate,
@@ -65,7 +64,6 @@ class Draft:
     # replaces `body`. None = not edited.
     body_html: str | None = None
     official: bool = True  # False = the letter is made without the stamp
-    client: Client | None = None  # optional: only fills the letter's client fields
     # True = email the PDF; False = only make the PDF, archive it and log it
     send_email: bool = True
     # who the letter is addressed to; `contacts` must belong to this authority.
@@ -113,9 +111,9 @@ def _check_recipients(draft: Draft) -> None:
 
 
 def _validate(session: Session, draft: Draft) -> MessageTemplate:
-    client, project, mt = draft.client, draft.project, draft.message_type
-    if (client and client.archived) or project.archived or mt.archived:
-        raise ValueError("The client, project and message type must all be active.")
+    project, mt = draft.project, draft.message_type
+    if project.archived or mt.archived:
+        raise ValueError("The project and message type must both be active.")
     _check_recipients(draft)
     for address in draft.cc if draft.send_email else []:
         if not valid_email(address):
@@ -136,7 +134,6 @@ def render(session: Session, draft: Draft, ref: str) -> Rendered:
     mt = draft.message_type
     params = invoices.parse_params(mt, draft.params, draft.date)
     context = documents.build_context(
-        draft.client,
         draft.project,
         draft.contacts,
         draft.date,
@@ -196,7 +193,6 @@ def preview(
 def fingerprint(draft: Draft) -> str:
     """Identifies "the same message", so the screen can warn about a double send."""
     key = [
-        draft.client.id if draft.client else None,
         draft.authority.id if draft.authority else None,
         draft.project.id,
         draft.message_type.id,
@@ -234,11 +230,6 @@ def _emails(draft: Draft) -> list[str]:
 
 
 def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> None:
-    same_client = (
-        Document.client_id == draft.client.id
-        if draft.client
-        else Document.client_id.is_(None)
-    )
     same_authority = (
         Document.authority_id == draft.authority.id
         if draft.authority
@@ -246,7 +237,6 @@ def _check_not_duplicate(session: Session, draft: Draft, rendered: Rendered) -> 
     )
     recent = session.scalars(
         select(Document).where(
-            same_client,
             same_authority,
             Document.project_id == draft.project.id,
             Document.message_type_id == draft.message_type.id,
@@ -300,7 +290,6 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
         session.rollback()  # never leave a reserved number half-applied
         raise
     docx_file, pdf_file = archive.relative_paths(
-        draft.client.name if draft.client else None,
         draft.project.name,
         draft.date,
         ref,
@@ -309,7 +298,7 @@ def send(session: Session, draft: Draft, allow_duplicate: bool = False) -> Docum
     doc = Document(
         ref=ref,
         message_type_id=draft.message_type.id,
-        client_id=draft.client.id if draft.client else None,
+        client_name=draft.project.client_name,
         project_id=draft.project.id,
         authority_id=draft.authority.id if draft.authority else None,
         contacts=list(draft.contacts),
@@ -407,7 +396,6 @@ def recent_documents(
         select(Document)
         .options(
             joinedload(Document.message_type),
-            joinedload(Document.client),
             joinedload(Document.project),
             joinedload(Document.authority),
             selectinload(Document.contacts),

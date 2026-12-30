@@ -133,12 +133,11 @@ def test_deleting_a_project_field_removes_its_values(session):
     from secretary.services import directory
 
     d = cf.create_definition(session, "project", "PO", "text")
-    client = directory.create_client(session, "Acme")
-    p = directory.create_project(session, client, "Site", custom_values={"po": "7"})
+    p = directory.create_project(session, "Site", custom_values={"po": "7"})
     cf.delete_definition(session, d)
     assert p.custom_values == {}
     cf.create_definition(session, "project", "PO", "number")  # same key, new type
-    assert directory.create_project(session, client, "S2").custom_values == {"po": ""}
+    assert directory.create_project(session, "S2").custom_values == {"po": ""}
 
 
 def test_project_field_cannot_be_named_like_a_dict_method(session):

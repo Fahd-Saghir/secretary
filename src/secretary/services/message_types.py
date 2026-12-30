@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 
 from secretary.db.models import (
     Authority,
-    Client,
     Contact,
     MessageTemplate,
     MessageType,
@@ -284,7 +283,7 @@ def _sample_context(
     subject: str = "",
     body: str = "",
 ) -> dict:
-    """Fake client, project, authority and contact for test renders."""
+    """Fake project, authority and contact for test renders."""
     params = (
         {"amount": "1000", "due_date": dt.date.today().isoformat()} if invoice else {}
     )
@@ -293,7 +292,6 @@ def _sample_context(
         for f in custom_fields.list_definitions(session, "project")
     }
     return documents.build_context(
-        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
         Project(
             name="Sample Project",
             code="SP-01",

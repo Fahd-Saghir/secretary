@@ -1,6 +1,6 @@
 import streamlit as st
 
-from secretary.db.models import Authority, Client, Contact, Project
+from secretary.db.models import Authority, Contact, Project
 from secretary.services import custom_fields, directory, transfer
 from secretary.ui.common import (
     db,
@@ -18,9 +18,9 @@ SKIPPED_SHOWN = 20
 
 st.title("Clients, projects and authorities")
 st.caption(
-    "Three separate lists. Each one can optionally be linked to the others "
-    "(a project can have several clients, an authority several projects, ...). "
-    "An authority holds the contacts a letter can be addressed to."
+    "Two separate lists. A project can optionally be linked to authorities, and "
+    "an authority to projects. An authority holds the contacts a letter can be "
+    "addressed to."
 )
 show_flash()
 
@@ -75,44 +75,6 @@ def _link_picker(label: str, options: list, current: list, key: str) -> list:
 # ---- dialogs: adding things ---------------------------------------------------
 
 
-@st.dialog("New client")
-def _new_client_dialog() -> None:
-    name = st.text_input("Company name")
-    abbreviation = st.text_input(
-        "Abbreviation (optional)", help="Short code, e.g. ACME"
-    )
-    address = st.text_area(
-        "Address lines (printed under the name in letters)",
-        help="e.g. city, country, department - one per line",
-    )
-    notes = st.text_area("Notes")
-    with db() as session:
-        projects = _link_picker(
-            "Projects (optional)",
-            directory.list_projects(session),
-            [],
-            "new_client_projects",
-        )
-        authorities = _link_picker(
-            "Authorities (optional)",
-            directory.list_authorities(session),
-            [],
-            "new_client_authorities",
-        )
-        if st.button("Add client", type="primary"):
-            try:
-                created = directory.create_client(
-                    session, name, abbreviation, notes, address
-                )
-                directory.set_links(created, projects=projects, authorities=authorities)
-                session.commit()
-            except ValueError as e:
-                _fail(session, e)
-                return
-            flash("success", f"Client '{created.name}' added.")
-            st.rerun()
-
-
 def _detail_inputs(key: str, project: Project | None = None) -> dict[str, str]:
     """The Client box and a name and email box per engineer; the typed values by column.
 
@@ -129,8 +91,7 @@ def _detail_inputs(key: str, project: Project | None = None) -> dict[str, str]:
     values = {
         "client_name": box(
             "client_name",
-            help="Plain text, printed in letters as {{ project.client }}. "
-            "It is separate from the linked clients below.",
+            help="Plain text, printed in letters as {{ project.client }}.",
         )
     }
     for n in directory.ENGINEERS:
@@ -154,9 +115,6 @@ def _new_project_dialog() -> None:
         notes = st.text_area("Notes")
         details = _detail_inputs("new")
         raw = {d.key: render_custom_field(d, key="new_project") for d in definitions}
-        clients = _link_picker(
-            "Clients (optional)", directory.list_clients(session), [], "new_project_cl"
-        )
         authorities = _link_picker(
             "Authorities (optional)",
             directory.list_authorities(session),
@@ -167,9 +125,9 @@ def _new_project_dialog() -> None:
             try:
                 values = custom_fields.normalize_values(definitions, raw)
                 created = directory.create_project(
-                    session, None, name, code, notes, values, details
+                    session, name, code, notes, values, details
                 )
-                directory.set_links(created, clients=clients, authorities=authorities)
+                directory.set_links(created, authorities=authorities)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
@@ -186,12 +144,6 @@ def _new_authority_dialog() -> None:
         help="e.g. PO box, city, country - one per line",
     )
     with db() as session:
-        clients = _link_picker(
-            "Clients (optional)",
-            directory.list_clients(session),
-            [],
-            "new_authority_cl",
-        )
         projects = _link_picker(
             "Projects (optional)",
             directory.list_projects(session),
@@ -201,7 +153,7 @@ def _new_authority_dialog() -> None:
         if st.button("Add authority", type="primary"):
             try:
                 created = directory.create_authority(session, name, address)
-                directory.set_links(created, clients=clients, projects=projects)
+                directory.set_links(created, projects=projects)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
@@ -210,123 +162,7 @@ def _new_authority_dialog() -> None:
             st.rerun()
 
 
-# ---- the three lists ----------------------------------------------------------
-
-
-def _clients_tab(session, show_archived: bool) -> None:
-    head = st.columns([6, 2], vertical_alignment="bottom")
-    head[0].subheader("Clients")
-    if head[1].button("New client", icon=":material/add:", key="add_client"):
-        _new_client_dialog()
-    clients = directory.list_clients(session, include_archived=show_archived)
-    if not clients:
-        st.info("No clients yet. Press **New client** or import an Excel file.")
-        return
-    event = st.dataframe(
-        [
-            {
-                "Name": c.name,
-                "Abbreviation": c.abbreviation,
-                "Projects": _names(c.projects),
-                "Authorities": _names(c.authorities),
-                "Archived": c.archived,
-            }
-            for c in clients
-        ],
-        hide_index=True,
-        use_container_width=True,
-        on_select="rerun",
-        selection_mode="multi-row",
-        key=f"clients_table_{_gen()}_{show_archived}",
-    )
-    picked = _chosen(event, clients, "client", show_archived)
-    if not picked:
-        st.caption(_HINT)
-        return
-    if len(picked) > 1:
-        st.caption("Select a single row to edit its details.")
-        delete_selected(
-            session, picked, "client", directory.delete_client, key="del_clients"
-        )
-        return
-    client: Client = picked[0]
-    st.subheader(f"Edit {client.name}")
-    with st.form(f"edit_client_{client.id}"):
-        name = st.text_input("Company name", value=client.name)
-        abbreviation = st.text_input("Abbreviation", value=client.abbreviation)
-        address = st.text_area(
-            "Address lines (printed under the name in letters)", value=client.address
-        )
-        notes = st.text_area("Notes", value=client.notes)
-        projects = _link_picker(
-            "Projects",
-            directory.list_projects(session, include_archived=True),
-            client.projects,
-            f"cl_projects_{client.id}",
-        )
-        authorities = _link_picker(
-            "Authorities",
-            directory.list_authorities(session, include_archived=True),
-            client.authorities,
-            f"cl_authorities_{client.id}",
-        )
-        col1, col2 = st.columns(2)
-        save = col1.form_submit_button("Save client", type="primary")
-        toggle = col2.form_submit_button("Restore" if client.archived else "Archive")
-    try:
-        if save:
-            directory.update_client(session, client, name, abbreviation, notes, address)
-            directory.set_links(client, projects=projects, authorities=authorities)
-            session.commit()
-            flash("success", "Client saved.")
-            st.rerun()
-        if toggle:
-            directory.set_archived(session, client, not client.archived)
-            session.commit()
-            flash("success", "Client updated.")
-            st.rerun()
-    except ValueError as e:
-        _fail(session, e)
-    delete_selected(
-        session, [client], "client", directory.delete_client, key="del_clients"
-    )
-
-
-def _move_projects_panel(session, projects: list[Project]) -> None:
-    """Move or link the selected projects to other clients."""
-    label = (
-        f"Move or link the {len(projects)} selected projects to clients"
-        if len(projects) > 1
-        else "Move or link this project to other clients"
-    )
-    with st.expander(label, expanded=len(projects) > 1):
-        st.write("**Projects:** " + _names(projects))
-        modes = {
-            "add": "Also serve these clients (keep the current ones)",
-            "replace": "Move: serve only these clients",
-            "remove": "Stop serving these clients",
-        }
-        mode = st.radio(
-            "What to do",
-            list(modes),
-            format_func=modes.get,
-            key=f"move_mode_{len(projects)}",
-        )
-        picked = _link_picker(
-            "Clients",
-            directory.list_clients(session, include_archived=True),
-            [],
-            f"move_clients_{'-'.join(str(p.id) for p in projects)}",
-        )
-        if st.button("Apply", type="primary", key="move_apply"):
-            try:
-                directory.link_projects_to_clients(projects, picked, mode)
-                session.commit()
-            except ValueError as e:
-                _fail(session, e)
-                return
-            flash("success", f"Updated {len(projects)} project(s).")
-            st.rerun()
+# ---- the lists ----------------------------------------------------------
 
 
 def _projects_tab(session, show_archived: bool) -> None:
@@ -346,7 +182,6 @@ def _projects_tab(session, show_archived: bool) -> None:
                 "Code": p.code,
                 "Status": p.status,
                 "Client": p.client_name,
-                "Clients": _names(p.clients),
                 "Authorities": _names(p.authorities),
                 "Archived": p.archived,
                 **{
@@ -364,9 +199,8 @@ def _projects_tab(session, show_archived: bool) -> None:
     )
     chosen = _chosen(event, projects, "project", show_archived)
     if not chosen:
-        st.caption(_HINT + " Select several projects to move or link them to clients.")
+        st.caption(_HINT)
         return
-    _move_projects_panel(session, chosen)
     if len(chosen) > 1:
         st.caption("Select a single row to edit its details.")
         delete_selected(
@@ -393,12 +227,6 @@ def _projects_tab(session, show_archived: bool) -> None:
             )
             for d in definitions
         }
-        clients = _link_picker(
-            "Clients",
-            directory.list_clients(session, include_archived=True),
-            project.clients,
-            f"pr_clients_{project.id}",
-        )
         authorities = _link_picker(
             "Authorities",
             directory.list_authorities(session, include_archived=True),
@@ -414,7 +242,7 @@ def _projects_tab(session, show_archived: bool) -> None:
             directory.update_project(
                 session, project, name, code, notes, status, values, details
             )
-            directory.set_links(project, clients=clients, authorities=authorities)
+            directory.set_links(project, authorities=authorities)
             session.commit()
             flash("success", "Project saved.")
             st.rerun()
@@ -540,7 +368,6 @@ def _authorities_tab(session, show_archived: bool) -> None:
                         [c for c in a.contacts if show_archived or not c.archived],
                     ),
                 ),
-                "Clients": _names(a.clients),
                 "Projects": _names(a.projects),
                 "Archived": a.archived,
             }
@@ -573,12 +400,6 @@ def _authorities_tab(session, show_archived: bool) -> None:
         address = st.text_area(
             "Address lines (printed under the name in letters)", value=authority.address
         )
-        clients = _link_picker(
-            "Clients",
-            directory.list_clients(session, include_archived=True),
-            authority.clients,
-            f"au_clients_{authority.id}",
-        )
         projects = _link_picker(
             "Projects",
             directory.list_projects(session, include_archived=True),
@@ -591,7 +412,7 @@ def _authorities_tab(session, show_archived: bool) -> None:
     try:
         if save:
             directory.update_authority(session, authority, name, address)
-            directory.set_links(authority, clients=clients, projects=projects)
+            directory.set_links(authority, projects=projects)
             session.commit()
             flash("success", "Authority saved.")
             st.rerun()
@@ -614,7 +435,7 @@ def _authorities_tab(session, show_archived: bool) -> None:
 
 def _import_export_tab(session) -> None:
     st.caption(
-        "Export gives one workbook with Clients, Projects, Authorities, Authority "
+        "Export gives one workbook with Projects, Authorities, Authority "
         "contacts and Message types sheets. Edit it in Excel and import it back: "
         "rows are matched by name (a contact by authority, title and name), new "
         "ones are added and existing ones updated. Links are written as names "
@@ -622,7 +443,7 @@ def _import_export_tab(session) -> None:
         "A contact row that cannot be imported is skipped and listed; for every "
         "other sheet nothing is imported unless every row is valid. A workbook "
         "exported by an older version (with a Contacts sheet) must be exported "
-        "again."
+        "again. The Clients sheet and Clients columns of older workbooks are ignored."
     )
     if st.button("Prepare Excel file", icon=":material/table:"):
         st.session_state["export_xlsx"] = transfer.export_workbook(session)
@@ -648,7 +469,7 @@ def _import_export_tab(session) -> None:
 
 
 def _flash_import(report: transfer.ImportReport) -> None:
-    message = f"Imported - {report.summary()}."
+    message = " ".join([f"Imported - {report.summary()}.", *report.notes])
     if not report.skipped:
         flash("success", message)
         return
@@ -663,14 +484,11 @@ with db() as session:
     # a key makes the page remember the open tab through reruns (without it,
     # every saved change or delete would jump back to the first tab), and only
     # the open tab is built
-    tab_clients, tab_projects, tab_authorities, tab_excel = st.tabs(
-        ["Clients", "Projects", "Authorities", "Import / export (Excel)"],
+    tab_projects, tab_authorities, tab_excel = st.tabs(
+        ["Projects", "Authorities", "Import / export (Excel)"],
         key="clients_page_tab",
         on_change="rerun",
     )
-    with tab_clients:
-        if tab_clients.open:
-            _clients_tab(session, show_archived)
     with tab_projects:
         if tab_projects.open:
             _projects_tab(session, show_archived)

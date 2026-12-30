@@ -6,7 +6,7 @@ import datetime as dt
 import json
 from collections import defaultdict
 
-from secretary.db.models import Authority, Client, Contact, Project
+from secretary.db.models import Authority, Contact, Project
 from secretary.db.session import data_dir
 from secretary.services import documents, variables
 
@@ -45,8 +45,13 @@ def get_cover_note(language: str) -> str:
 
 def _sample_context(language: str) -> dict:
     return documents.build_context(
-        Client(name="Sample Client Co.", abbreviation="SAMPLE", address="Sample City"),
-        Project(name="Sample Project", code="SP-01", notes="", custom_values={}),
+        Project(
+            name="Sample Project",
+            code="SP-01",
+            notes="",
+            client_name="Sample Client Co.",
+            custom_values={},
+        ),
         [Contact(title="Plan Drawer", name="Sam Carter", email="sam@example.com")],
         dt.date.today(),
         "SRM/SP-01/001",

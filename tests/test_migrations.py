@@ -96,7 +96,7 @@ def test_upgrade_0005_keeps_data_and_drops_old_columns(tmp_path):
                 )
             )
     with engine.begin() as conn:
-        command.upgrade(alembic_config(conn), "head")
+        command.upgrade(alembic_config(conn), "0011")
 
     with engine.connect() as conn:
         columns = {
@@ -331,7 +331,7 @@ def test_upgrade_0009_turns_contacts_into_authorities(tmp_path):
     engine = make_engine(tmp_path / "old.db")
     _old_database(engine)
     with engine.begin() as conn:
-        command.upgrade(alembic_config(conn), "head")
+        command.upgrade(alembic_config(conn), "0011")
 
     with engine.connect() as conn:
         rows = conn.execute(
@@ -401,7 +401,7 @@ def test_upgrade_0009_on_an_empty_database(tmp_path):
     with engine.begin() as conn:
         command.upgrade(alembic_config(conn), "0008")
     with engine.begin() as conn:
-        command.upgrade(alembic_config(conn), "head")
+        command.upgrade(alembic_config(conn), "0011")
     with engine.connect() as conn:
         tables = {
             r[0]

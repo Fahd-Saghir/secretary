@@ -24,7 +24,7 @@ with db() as session:
                 "When": d.created_at.strftime("%Y-%m-%d %H:%M"),
                 "Ref": d.ref,
                 "Type": d.message_type.name,
-                "Client": d.client.name if d.client else "",
+                "Client": d.client_name,
                 "Project": d.project.name,
                 "Authority": d.authority.name if d.authority else "",
                 "Contacts": ", ".join(map(contact_label, d.contacts)),

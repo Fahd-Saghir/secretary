@@ -44,8 +44,7 @@ def _build(tmp_path, monkeypatch, smtp_server, invoice):
                 bcc_address="archive@test.com",
             ),
         )
-        client = directory.create_client(s, "Acme")
-        directory.create_project(s, client, "Tower", "R18")
+        directory.create_project(s, "Tower", "R18", details={"client_name": "Acme"})
         authority = directory.create_authority(s, "SEWA", "PO Box 1")
         directory.create_contact(s, authority, "Plan Drawer", "Sam Carter", "sam@x.com")
         mt = mts.create_message_type(s, "NOC", "en", tracked_as_invoice=invoice)
@@ -240,7 +239,7 @@ def _add_authority_with_a_contact(name="DEWA"):
 
 
 def test_any_authority_can_be_written_to_about_any_project(plain_data):
-    """The client is only filed with the letter; it never limits the choices."""
+    """The project does not limit which authority can be written to."""
     handler, _ = plain_data
     _add_authority_with_a_contact()
     at = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
@@ -248,7 +247,7 @@ def test_any_authority_can_be_written_to_about_any_project(plain_data):
     assert at.title[0].value == "Create a letter"
     assert at.selectbox(key="send_authority").value is None
     assert at.multiselect(key="send_contacts").disabled  # nothing to pick yet
-    _choose(at, 2, 2)  # DEWA's Lina; the project belongs to Acme
+    _choose(at, 2, 2)  # DEWA's Lina
     _confirm_and_send(at, handler)
     assert not at.error
     assert len(handler.envelopes) == 1
@@ -256,16 +255,15 @@ def test_any_authority_can_be_written_to_about_any_project(plain_data):
     engine = make_engine()
     with session_scope(engine) as s:
         doc = s.scalars(select(Document)).one()
-        assert doc.client.name == "Acme"  # the project's only client is the default
+        assert doc.client_name == "Acme"  # the project's Client at the time
         assert (doc.authority.name, [c.title for c in doc.contacts]) == (
             "DEWA",
             ["Clerk"],
         )
     engine.dispose()
-    # and it can be changed or left out
+    # the page no longer offers a client
     at2 = AppTest.from_file(str(PAGES / "send.py"), default_timeout=30).run()
-    box = next(b for b in at2.selectbox if b.label == "Client (optional)")
-    assert box.value == 1 and "Acme" in box.options
+    assert not [b for b in at2.selectbox if "Client" in b.label]
 
 
 def test_the_contact_choice_lists_only_that_authoritys_active_contacts(plain_data):

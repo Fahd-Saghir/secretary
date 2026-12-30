@@ -59,8 +59,7 @@ def _use_db_service(session, smtp_server):
             sender_address="me@test.com",
         ),
     )
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
+    project = directory.create_project(session, "Tower", "R18")
     authority = directory.create_authority(session, "SEWA", "PO Box 1\nSharjah")
     sam = directory.create_contact(
         session, authority, "Plan Drawer", "Sam", "sam@x.com"
@@ -76,18 +75,15 @@ def _use_db_service(session, smtp_server):
         "{{ contact.title }} / {{ contact.email }} / {{ contact.role }}",
     )
     session.commit()
-    return handler, client, project, authority, sam, lina, mt
+    return handler, project, authority, sam, lina, mt
 
 
 @pytest.fixture
 def svc(env, session, smtp_server):
-    handler, client, project, authority, sam, lina, mt = _use_db_service(
-        session, smtp_server
-    )
+    handler, project, authority, sam, lina, mt = _use_db_service(session, smtp_server)
 
     def draft(**kw):
         base = {
-            "client": client,
             "project": project,
             "message_type": mt,
             "language": "en",
@@ -103,7 +99,6 @@ def svc(env, session, smtp_server):
         (),
         {
             "handler": handler,
-            "client": client,
             "project": project,
             "authority": authority,
             "sam": sam,
@@ -369,8 +364,7 @@ def page_data(env, smtp_server):
                 sender_address="me@test.com",
             ),
         )
-        client = directory.create_client(s, "Acme")
-        directory.create_project(s, client, "Tower", "R18")
+        directory.create_project(s, "Tower", "R18")
         sewa = directory.create_authority(s, "SEWA", "PO Box 1")
         directory.create_contact(s, sewa, "Plan Drawer", "Sam Carter", "sam@x.com")  # 1
         dewa = directory.create_authority(s, "DEWA", "PO Box 2")
@@ -852,11 +846,8 @@ def test_r6_same_names_are_made_unique(upgraded):
 
 
 def test_r6_links_and_archived_state_are_kept(upgraded):
-    """The authority has the same client/project links; archived stays archived."""
+    """The authority has the same project links; archived stays archived."""
     with upgraded.connect() as conn:
-        assert [
-            tuple(r) for r in conn.execute(text("SELECT * FROM client_authority"))
-        ] == [(1, 1), (1, 4)]
         assert [
             tuple(r) for r in conn.execute(text("SELECT * FROM project_authority"))
         ] == [(1, 1)]
@@ -866,6 +857,23 @@ def test_r6_links_and_archived_state_are_kept(upgraded):
         ]
         assert arch == [0, 1, 0, 0]
         assert conn.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+
+
+def test_r6_client_links_are_copied_to_the_authority(tmp_path):
+    """Until the client records are removed (0012), the authority has the same
+    client links as the old contact."""
+    from alembic import command
+
+    from secretary.db.session import alembic_config
+
+    engine = make_engine(tmp_path / "old.db")
+    _old_db(engine)
+    with engine.begin() as conn:
+        command.upgrade(alembic_config(conn), "0011")
+    with engine.connect() as conn:
+        links = conn.execute(text("SELECT * FROM client_authority"))
+        assert [tuple(r) for r in links] == [(1, 1), (1, 4)]
+    engine.dispose()
 
 
 def test_r6_old_documents_still_show_who_they_went_to(upgraded):
@@ -930,10 +938,9 @@ def _book(**sheets) -> bytes:
 
 
 def _seed_transfer(session):
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
+    project = directory.create_project(session, "Tower", "R18")
     a = directory.create_authority(session, "SEWA", "PO Box 1")
-    directory.set_links(a, clients=[client], projects=[project])
+    directory.set_links(a, projects=[project])
     directory.create_contact(session, a, "Plan Drawer", "Sam", "sam@x.com")
     directory.create_contact(session, a, "Chief")
     session.flush()
@@ -946,8 +953,8 @@ def test_r7_export_has_the_new_sheets_and_headers(session):
     assert "Contacts" not in book.sheetnames
     assert {"Authorities", "Authority contacts"} <= set(book.sheetnames)
     auth = list(book["Authorities"].values)
-    assert auth[0] == ("Name", "Address", "Clients", "Projects")
-    assert auth[1] == ("SEWA", "PO Box 1", "Acme", "Tower")
+    assert auth[0] == ("Name", "Address", "Projects")
+    assert auth[1] == ("SEWA", "PO Box 1", "Tower")
     con = list(book["Authority contacts"].values)
     assert con[0] == ("Authority", "Name", "Title", "Email")
     assert ("SEWA", "Sam", "Plan Drawer", "sam@x.com") in con
@@ -966,7 +973,7 @@ def test_r7_round_trip_into_an_empty_database(session, tmp_path):
         (a,) = directory.list_authorities(s2)
         assert (a.name, a.address) == ("SEWA", "PO Box 1")
         assert [c.title for c in a.contacts] == ["Plan Drawer", "Chief"]
-        assert [c.name for c in a.clients] == ["Acme"]
+        assert [p.name for p in a.projects] == ["Tower"]
     engine.dispose()
 
 
@@ -974,7 +981,7 @@ def test_r7_import_updates_by_name_and_by_authority_title_name(session):
     """Existing rows are updated; empty cells never erase; nothing is deleted."""
     _seed_transfer(session)
     data = _book(
-        Authorities=[["Name", "Address", "Clients", "Projects"], ["sewa", "", "", ""]],
+        Authorities=[["Name", "Address", "Projects"], ["sewa", "", ""]],
         Authority_contacts=[
             ["Authority", "Name", "Title", "Email"],
             ["SEWA", "Sam", "Plan Drawer", "NEW@x.com"],
@@ -982,14 +989,13 @@ def test_r7_import_updates_by_name_and_by_authority_title_name(session):
             ["SEWA", "", "Clerk", "c@x.com"],
         ],
     )
-    # the importer needs all sheets that exist; Clients etc. are optional
     report = transfer.import_workbook(session, data)
     assert report.ok, report.errors
     (a,) = directory.list_authorities(session)
     assert a.address == "PO Box 1"  # empty cell did not erase
     emails = {c.title: c.email for c in a.contacts}
     assert emails == {"Plan Drawer": "new@x.com", "Chief": "", "Clerk": "c@x.com"}
-    assert [c.name for c in a.clients] == ["Acme"]  # links kept
+    assert [p.name for p in a.projects] == ["Tower"]  # links kept
 
 
 def test_r7_bad_contact_rows_are_reported_and_the_rest_imports(session):
@@ -1015,13 +1021,13 @@ def test_r7_old_contacts_sheet_is_rejected_with_a_clear_message(session):
     """An old workbook with a Contacts sheet is refused, not a crash."""
     _seed_transfer(session)
     data = _book(
-        Clients=[["Company", "Abbreviation"], ["Zed", ""]],
+        Projects=[["Name"], ["Zed"]],
         Contacts=[["Name", "Email"], ["Joe", "j@x.com"]],
     )
     report = transfer.import_workbook(session, data)
     assert not report.ok
     assert "Export a fresh workbook" in report.errors[0]
-    assert [c.name for c in directory.list_clients(session)] == ["Acme"]
+    assert [p.name for p in directory.list_projects(session)] == ["Tower"]
 
 
 def test_r7_import_page_does_not_crash_on_an_old_workbook(env):
@@ -1035,17 +1041,16 @@ def test_r7_import_page_does_not_crash_on_an_old_workbook(env):
     assert not at.exception
 
 
-def test_r7_authorities_keep_links_to_clients_and_projects(session):
-    """Authorities keep optional links to clients and projects."""
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
+def test_r7_authorities_keep_links_to_projects(session):
+    """Authorities keep optional links to projects."""
+    project = directory.create_project(session, "Tower", "R18")
     a = directory.create_authority(session, "SEWA")
-    directory.set_links(a, clients=[client], projects=[project])
+    directory.set_links(a, projects=[project])
     session.flush()
-    assert client.authorities == [a] and project.authorities == [a]
-    directory.set_links(a, clients=[], projects=[])
+    assert project.authorities == [a]
+    directory.set_links(a, projects=[])
     session.flush()
-    assert a.clients == [] and a.projects == []
+    assert a.projects == []
 
 
 # ---- the Authorities tab (R1/R2 on the page) ------------------------------------

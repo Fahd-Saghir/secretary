@@ -25,20 +25,8 @@ class Base(DeclarativeBase):
     pass
 
 
-# Clients, projects and authorities are independent records; these tables hold
-# the optional links between them (any can be linked to any number of the others).
-client_project = Table(
-    "client_project",
-    Base.metadata,
-    Column("client_id", ForeignKey("client.id"), primary_key=True),
-    Column("project_id", ForeignKey("project.id"), primary_key=True),
-)
-client_authority = Table(
-    "client_authority",
-    Base.metadata,
-    Column("client_id", ForeignKey("client.id"), primary_key=True),
-    Column("authority_id", ForeignKey("authority.id"), primary_key=True),
-)
+# Projects and authorities are independent records; this table holds the
+# optional links between them (any project can be linked to any authority).
 project_authority = Table(
     "project_authority",
     Base.metadata,
@@ -54,26 +42,6 @@ document_contact = Table(
 )
 
 
-class Client(Base):
-    __tablename__ = "client"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(200), unique=True)
-    abbreviation: Mapped[str] = mapped_column(String(20), default="")
-    notes: Mapped[str] = mapped_column(Text, default="")
-    # Lines printed under the name in a letter, e.g. city and department.
-    address: Mapped[str] = mapped_column(Text, default="")
-    archived: Mapped[bool] = mapped_column(default=False)
-    created_at: Mapped[dt.datetime] = mapped_column(default=_now)
-
-    authorities: Mapped[list[Authority]] = relationship(
-        secondary=client_authority, back_populates="clients"
-    )
-    projects: Mapped[list[Project]] = relationship(
-        secondary=client_project, back_populates="clients"
-    )
-
-
 class Authority(Base):
     """An organisation letters are written to; its contacts are the people
     (or roles) inside it."""
@@ -87,9 +55,6 @@ class Authority(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    clients: Mapped[list[Client]] = relationship(
-        secondary=client_authority, back_populates="authorities"
-    )
     projects: Mapped[list[Project]] = relationship(
         secondary=project_authority, back_populates="authorities"
     )
@@ -124,8 +89,7 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     code: Mapped[str] = mapped_column(String(50), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
-    # The client as plain text (not linked to the client records) and the three
-    # engineers working on the project.
+    # The client as plain text and the three engineers working on the project.
     client_name: Mapped[str] = mapped_column(String(200), default="")
     engineer1_name: Mapped[str] = mapped_column(String(200), default="")
     engineer1_email: Mapped[str] = mapped_column(String(320), default="")
@@ -138,9 +102,6 @@ class Project(Base):
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
-    clients: Mapped[list[Client]] = relationship(
-        secondary=client_project, back_populates="projects"
-    )
     authorities: Mapped[list[Authority]] = relationship(
         secondary=project_authority, back_populates="projects"
     )
@@ -175,7 +136,7 @@ class MessageType(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     tracked_as_invoice: Mapped[bool] = mapped_column(default=False)
     default_cc: Mapped[str] = mapped_column(Text, default="")
-    # Reference number format, e.g. "{client}-{yyyy}-{seq:3}"; empty = default.
+    # Reference number format, kept from older versions; no longer used.
     ref_format: Mapped[str] = mapped_column(String(200), default="")
     ref_scope: Mapped[str] = mapped_column(String(20), default="continuous")
     archived: Mapped[bool] = mapped_column(default=False)
@@ -207,7 +168,8 @@ class MessageTemplate(Base):
 
 class RefSequence(Base):
     """Last sequence number handed out for a message type. `scope_key` is
-    "" (continuous), the year, or the client id, depending on the type's scope."""
+    "" (continuous), the year, or a client id, depending on the type's scope
+    (kept from older versions; no longer used)."""
 
     __tablename__ = "ref_sequence"
 
@@ -234,7 +196,6 @@ class Document(Base):
 
     __tablename__ = "document"
     __table_args__ = (
-        Index("ix_document_client", "client_id", "created_at"),
         Index("ix_document_project", "project_id", "created_at"),
         Index("ix_document_created", "created_at"),
         Index("ix_document_authority", "authority_id"),
@@ -243,8 +204,9 @@ class Document(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     ref: Mapped[str] = mapped_column(String(100), unique=True)
     message_type_id: Mapped[int] = mapped_column(ForeignKey("message_type.id"))
-    # A letter may be sent without a client (only the project is required).
-    client_id: Mapped[int | None] = mapped_column(ForeignKey("client.id"))
+    # The project's Client text when the letter was made, so later edits to the
+    # project do not change what the logs show. Display only, never edited.
+    client_name: Mapped[str] = mapped_column(String(200), default="")
     project_id: Mapped[int] = mapped_column(ForeignKey("project.id"))
     # The authority the letter was addressed to; a PDF-only letter may have none.
     authority_id: Mapped[int | None] = mapped_column(
@@ -272,7 +234,6 @@ class Document(Base):
     sent_at: Mapped[dt.datetime | None] = mapped_column(default=None)
 
     message_type: Mapped[MessageType] = relationship()
-    client: Mapped[Client | None] = relationship()
     project: Mapped[Project] = relationship()
     authority: Mapped[Authority | None] = relationship()
     contacts: Mapped[list[Contact]] = relationship(
