@@ -1,4 +1,4 @@
-"""Clients, projects, authorities and their contacts: create, edit, list, archive.
+"""Projects, authorities and their contacts: create, edit, list, archive.
 
 Records that were ever sent to can only be archived; unused ones can be deleted.
 """
@@ -14,14 +14,12 @@ from sqlalchemy.orm import Session
 
 from secretary.db.models import (
     Authority,
-    Client,
     Contact,
     Document,
     Project,
     document_contact,
 )
 from secretary.services import custom_fields
-from secretary.services.refs import ABBREVIATION_RE
 
 # No commas, semicolons, brackets or quotes: they would split an address list.
 _PART = r"[^@\s,;<>()\[\]\"]+"
@@ -33,7 +31,6 @@ _IGNORED_MARKS = frozenset(["ـ", "ٰ", *map(chr, range(0x064B, 0x0660))])
 
 NAME_MAX = 200
 CODE_MAX = 50
-ABBREVIATION_MAX = 20
 
 ENGINEERS = (1, 2, 3)
 # The project's client and engineer columns, with their label in forms, errors and Excel.
@@ -55,7 +52,7 @@ def _required(value: str, label: str, max_len: int = NAME_MAX) -> str:
 
 
 def _linkable_name(value: str, label: str, current: str | None = None) -> str:
-    """Names of clients and projects separate each other with ";" in Excel."""
+    """Names of projects separate each other with ";" on the Authorities sheet."""
     value = _required(value, label)
     if ";" in value and value != current:
         raise ValueError(f"{label} cannot contain ';' (Excel links use it).")
@@ -80,13 +77,6 @@ def _limited(value: str, label: str, max_len: int) -> str:
     # SQLite does not enforce column lengths, so enforce them here.
     if len(value) > max_len:
         raise ValueError(f"{label} must be at most {max_len} characters.")
-    return value
-
-
-def _abbreviation(value: str) -> str:
-    value = _limited(value.strip().upper(), "Abbreviation", ABBREVIATION_MAX)
-    if value and not ABBREVIATION_RE.match(value):
-        raise ValueError("The abbreviation may use only letters, digits, - and _.")
     return value
 
 
@@ -130,122 +120,26 @@ def _flush(session: Session, message: str) -> None:
         raise ValueError(message) from None
 
 
-# ---- clients ----------------------------------------------------------------
-
-
-def _clash_message(name: str) -> str:
-    return f"A client named '{name}' already exists (it may be archived)."
-
-
-def _check_abbreviation_free(
-    session: Session, abbreviation: str, exclude_id: int | None = None
-) -> None:
-    if abbreviation and find_duplicate(
-        session, Client.abbreviation, abbreviation, exclude_id=exclude_id
-    ):
-        raise ValueError(
-            f"Another client already uses the abbreviation {abbreviation} "
-            "(it may be archived)."
-        )
-
-
-def create_client(
-    session: Session,
-    name: str,
-    abbreviation: str = "",
-    notes: str = "",
-    address: str = "",
-) -> Client:
-    name = _linkable_name(name, "Client name")
-    abbreviation = _abbreviation(abbreviation)
-    _check_abbreviation_free(session, abbreviation)
-    if find_duplicate(session, Client.name, name):
-        raise ValueError(_clash_message(name))
-    client = Client(
-        name=name, abbreviation=abbreviation, notes=notes, address=address.strip()
-    )
-    session.add(client)
-    _flush(session, _clash_message(name))
-    return client
-
-
-def update_client(
-    session: Session,
-    client: Client,
-    name: str,
-    abbreviation: str,
-    notes: str,
-    address: str = "",
-) -> Client:
-    name = _linkable_name(name, "Client name", client.name)
-    if abbreviation.strip().upper() != client.abbreviation:  # leave old values be
-        abbreviation = _abbreviation(abbreviation)
-        _check_abbreviation_free(session, abbreviation, exclude_id=client.id)
-    else:
-        abbreviation = client.abbreviation
-    if find_duplicate(session, Client.name, name, exclude_id=client.id):
-        raise ValueError(_clash_message(name))
-    client.name = name
-    client.abbreviation = abbreviation
-    client.notes = notes
-    client.address = address.strip()
-    _flush(session, _clash_message(name))
-    return client
-
-
-def list_clients(session: Session, include_archived: bool = False) -> list[Client]:
-    stmt = select(Client).order_by(func.lower(Client.name))
-    if not include_archived:
-        stmt = stmt.where(Client.archived.is_(False))
-    return list(session.scalars(stmt))
-
-
 # ---- links ------------------------------------------------------------------
-# Clients, projects and authorities are independent. Each may optionally be
-# linked to any number of the other kinds.
+# Projects and authorities are independent. Each may optionally be linked to
+# any number of the other kind.
 
 
 def set_links(
-    record: Client | Project | Authority,
+    record: Project | Authority,
     *,
-    clients: list[Client] | None = None,
     projects: list[Project] | None = None,
     authorities: list[Authority] | None = None,
 ) -> None:
     """Replace the links of one record. A list left as None is not changed.
-    A client has projects and authorities, a project has clients and
-    authorities, an authority has clients and projects; asking for anything
-    else is a bug."""
+    A project has authorities and an authority has projects; asking for
+    anything else is a bug."""
     for name, value in (
-        ("clients", clients),
         ("projects", projects),
         ("authorities", authorities),
     ):
         if value is not None:
             setattr(record, name, list(value))
-
-
-LINK_MODES = ("add", "replace", "remove")
-
-
-def link_projects_to_clients(
-    projects: list[Project], clients: list[Client], mode: str
-) -> None:
-    """Change which clients several projects serve. `add` keeps their current
-    clients, `replace` makes the given clients the only ones (a move; an empty
-    list unlinks them all) and `remove` drops the given clients."""
-    if mode not in LINK_MODES:
-        raise ValueError(f"Unknown action '{mode}'.")
-    if mode != "replace" and not clients:
-        raise ValueError("Choose at least one client.")
-    for project in projects:
-        current = list(project.clients)
-        if mode == "add":
-            project.clients = current + [c for c in clients if c not in current]
-        elif mode == "remove":
-            project.clients = [c for c in current if c not in clients]
-        else:
-            project.clients = list(clients)
 
 
 # ---- authorities and their contacts -----------------------------------------
@@ -371,16 +265,14 @@ def _project_details(details: dict[str, str] | None) -> dict[str, str]:
 
 def create_project(
     session: Session,
-    client: Client | None,
     name: str,
     code: str = "",
     notes: str = "",
     custom_values: dict | None = None,
     details: dict[str, str] | None = None,
 ) -> Project:
-    """Add a project. `client` is optional: when given, the project is linked
-    to it (more links can be set with set_links). `details` holds the client
-    text and the engineers by column name (see PROJECT_DETAILS)."""
+    """Add a project. `details` holds the client text and the engineers by
+    column name (see PROJECT_DETAILS)."""
     name = _linkable_name(name, "Project name")
     code = _project_code(code)
     checked = _project_details(details)
@@ -393,8 +285,6 @@ def create_project(
         custom_values=_project_values(session, custom_values),
         **checked,
     )
-    if client is not None:
-        project.clients.append(client)
     session.add(project)
     _flush(session, _project_clash(name))
     return project
@@ -430,13 +320,8 @@ def update_project(
     return project
 
 
-def list_projects(
-    session: Session, client: Client | None = None, include_archived: bool = False
-) -> list[Project]:
-    """All projects, or only those linked to `client`."""
+def list_projects(session: Session, include_archived: bool = False) -> list[Project]:
     stmt = select(Project).order_by(func.lower(Project.name))
-    if client is not None:
-        stmt = stmt.where(Project.clients.any(Client.id == client.id))
     if not include_archived:
         stmt = stmt.where(Project.archived.is_(False))
     return list(session.scalars(stmt))
@@ -446,13 +331,12 @@ def list_projects(
 
 
 _SENT_COLUMNS = {
-    Client: Document.client_id,
     Project: Document.project_id,
     Authority: Document.authority_id,
 }
 
 
-def sent_count(session: Session, record: Client | Project | Authority | Contact) -> int:
+def sent_count(session: Session, record: Project | Authority | Contact) -> int:
     """How many send attempts (including failed ones) mention this record."""
     if isinstance(record, Contact):
         stmt = select(func.count()).where(document_contact.c.contact_id == record.id)
@@ -464,7 +348,7 @@ def sent_count(session: Session, record: Client | Project | Authority | Contact)
 
 def _refuse_if_sent(
     session: Session,
-    record: Client | Project | Authority | Contact,
+    record: Project | Authority | Contact,
     what: str,
     label: str,
 ) -> None:
@@ -498,17 +382,7 @@ def delete_project(session: Session, project: Project) -> None:
     session.flush()
 
 
-def delete_client(session: Session, client: Client) -> None:
-    """Deletes the client (its authorities and projects stay, just unlinked), but
-    only if nothing was ever sent to it."""
-    _refuse_if_sent(session, client, "Client", client.name)
-    session.delete(client)
-    session.flush()
-
-
-def set_archived(
-    session: Session, record: Client | Project | Authority | Contact, flag: bool
-):
+def set_archived(session: Session, record: Project | Authority | Contact, flag: bool):
     """Archive or restore: an archived record is hidden from pickers but kept."""
     record.archived = flag
     session.flush()

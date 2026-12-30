@@ -9,19 +9,15 @@ from secretary.ui.common import db, show_document_details
 
 st.title("Timeline")
 st.caption(
-    "Everything sent, or only what went to one client or project. Click a column heading to "
+    "Everything sent, or only what went for one project. Click a column heading to "
     "sort; use the filters to narrow it down."
 )
 today = dt.date.today()
 
 with db() as session:
-    clients = directory.list_clients(session, include_archived=True)
-    names = {0: "All clients", **{c.id: c.name for c in clients}}
-    col1, col2 = st.columns(2)
-    client_id = col1.selectbox("Client", list(names), format_func=names.get)
     projects = directory.list_projects(session, include_archived=True)
     project_names = {0: "All projects", **{p.id: p.name for p in projects}}
-    project_id = col2.selectbox(
+    project_id = st.selectbox(
         "Project", list(project_names), format_func=project_names.get
     )
     if project_id:
@@ -50,7 +46,6 @@ with db() as session:
 
     rows = timeline.list_documents(
         session,
-        client_id or None,
         project_id or None,
         type_id or None,
         status,
@@ -77,6 +72,7 @@ with db() as session:
                 "Date": doc.doc_date,
                 "Ref": doc.ref,
                 "Type": doc.message_type.name,
+                "Client": doc.client_name,
                 "Project": doc.project.name,
                 "Authority": doc.authority.name if doc.authority else "",
                 "Contacts": ", ".join(map(directory.contact_label, doc.contacts)),

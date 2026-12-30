@@ -68,7 +68,7 @@ def stored(project) -> dict:
 
 def test_r1_create_and_update_store_the_client(session):
     project = directory.create_project(
-        session, None, "Tower", details={"client_name": "  Acme Ltd  "}
+        session, "Tower", details={"client_name": "  Acme Ltd  "}
     )
     assert project.client_name == "Acme Ltd"
     directory.update_project(
@@ -78,23 +78,17 @@ def test_r1_create_and_update_store_the_client(session):
 
 
 def test_r1_an_empty_client_saves_and_a_new_project_has_none(session):
-    plain = directory.create_project(session, None, "Plain")
+    plain = directory.create_project(session, "Plain")
     assert stored(plain) == dict.fromkeys(FULL, "")
-    blank = directory.create_project(
-        session, None, "Blank", details={"client_name": " "}
-    )
+    blank = directory.create_project(session, "Blank", details={"client_name": " "})
     assert blank.client_name == ""
 
 
 def test_r1_client_length_limit_is_200(session):
-    ok = directory.create_project(
-        session, None, "Ok", details={"client_name": "x" * 200}
-    )
+    ok = directory.create_project(session, "Ok", details={"client_name": "x" * 200})
     assert len(ok.client_name) == 200
     with pytest.raises(ValueError, match="Client must be at most 200 characters"):
-        directory.create_project(
-            session, None, "Long", details={"client_name": "x" * 201}
-        )
+        directory.create_project(session, "Long", details={"client_name": "x" * 201})
     assert [p.name for p in directory.list_projects(session)] == ["Ok"]
     with pytest.raises(ValueError, match="Client must be at most 200"):
         directory.update_project(
@@ -105,7 +99,7 @@ def test_r1_client_length_limit_is_200(session):
 
 def test_r1_arabic_client_is_kept(session):
     project = directory.create_project(
-        session, None, "برج", details={"client_name": "شركة الأمل"}
+        session, "برج", details={"client_name": "شركة الأمل"}
     )
     session.flush()
     session.expire(project)
@@ -118,7 +112,6 @@ def test_r1_arabic_client_is_kept(session):
 def test_r2_email_only_name_only_and_empty_engineers_are_saved(session):
     project = directory.create_project(
         session,
-        None,
         "Tower",
         details={
             "engineer1_email": "Sam@Acme.com",
@@ -133,7 +126,7 @@ def test_r2_email_only_name_only_and_empty_engineers_are_saved(session):
 
 
 def test_r2_a_bad_email_names_the_engineer_and_changes_nothing(session):
-    project = directory.create_project(session, None, "Tower", details=FULL)
+    project = directory.create_project(session, "Tower", details=FULL)
     with pytest.raises(ValueError, match=r"Engineer 2 email: 'x@' is not a valid"):
         directory.update_project(
             session,
@@ -151,14 +144,12 @@ def test_r2_a_bad_email_names_the_engineer_and_changes_nothing(session):
         "Acme Ltd",
     )
     with pytest.raises(ValueError, match="Engineer 3 email"):
-        directory.create_project(
-            session, None, "New", details={"engineer3_email": "bad"}
-        )
+        directory.create_project(session, "New", details={"engineer3_email": "bad"})
     assert [p.name for p in directory.list_projects(session)] == ["Tower"]
 
 
 def test_r2_an_empty_value_clears_a_slot_and_a_missing_one_keeps_it(session):
-    project = directory.create_project(session, None, "Tower", details=FULL)
+    project = directory.create_project(session, "Tower", details=FULL)
     directory.update_project(session, project, "Tower", "", "", "active", {})
     assert stored(project) == FULL  # no details passed: nothing changes
     directory.update_project(
@@ -178,15 +169,12 @@ def test_r2_an_empty_value_clears_a_slot_and_a_missing_one_keeps_it(session):
 
 def test_r2_an_unknown_column_is_a_bug(session):
     with pytest.raises(KeyError):
-        directory.create_project(
-            session, None, "Tower", details={"engineer4_name": "x"}
-        )
+        directory.create_project(session, "Tower", details={"engineer4_name": "x"})
 
 
 def test_r2_two_slots_may_hold_the_same_person(session):
     project = directory.create_project(
         session,
-        None,
         "Tower",
         details={"engineer1_email": "a@x.com", "engineer3_email": "a@x.com"},
     )
@@ -202,7 +190,7 @@ def _project(**details) -> Project:
 
 def _context(project, **extra):
     context = documents.build_context(
-        None, project, [], dt.date(2026, 12, 4), "REF-1", "Subject", "Body", {}
+        project, [], dt.date(2026, 12, 4), "REF-1", "Subject", "Body", {}
     )
     return context | extra
 
@@ -431,7 +419,6 @@ def test_r4_upgraded_projects_work_through_the_models(tmp_path):
     with session_scope(engine) as s:
         first = next(p for p in directory.list_projects(s) if p.name == "Two clients")
         assert first.client_name == "Acme Ltd"
-        assert sorted(c.name for c in first.clients) == ["Acme Ltd", "Beta Co"]
         directory.update_project(
             s,
             first,
@@ -463,19 +450,19 @@ def _projects_sheet(session) -> list[tuple]:
     return list(book["Projects"].values)
 
 
-def test_r5_export_has_the_seven_headings_after_clients(session):
-    directory.create_project(session, None, "Tower", details=FULL)
+def test_r5_export_has_the_seven_headings_after_notes(session):
+    directory.create_project(session, "Tower", details=FULL)
     header, row = _projects_sheet(session)
-    assert list(header[:5]) == ["Name", "Code", "Status", "Notes", "Clients"]
-    assert list(header[5:12]) == DETAIL_HEADINGS
-    assert list(row[5:12]) == list(FULL.values())
+    assert list(header[:4]) == ["Name", "Code", "Status", "Notes"]
+    assert list(header[4:11]) == DETAIL_HEADINGS
+    assert list(row[4:11]) == list(FULL.values())
 
 
 def test_r5_export_then_import_into_an_empty_database_gives_the_same_values(
     session, tmp_path
 ):
-    directory.create_project(session, None, "Tower", details=FULL)
-    directory.create_project(session, None, "برج", details={"client_name": "شركة"})
+    directory.create_project(session, "Tower", details=FULL)
+    directory.create_project(session, "برج", details={"client_name": "شركة"})
     data = transfer.export_workbook(session)
     engine = make_engine(tmp_path / "other.db")
     init_db(engine)
@@ -489,7 +476,7 @@ def test_r5_export_then_import_into_an_empty_database_gives_the_same_values(
 
 
 def test_r5_import_updates_and_blank_cells_or_missing_columns_keep_values(session):
-    directory.create_project(session, None, "Tower", details=FULL)
+    directory.create_project(session, "Tower", details=FULL)
     header = ["Name", "Client", "Engineer 1 name", "Engineer 1 email"]
     report = transfer.import_workbook(
         session, _workbook([header, ["tower", "New Client", "", "NEW@acme.com"]])
@@ -536,10 +523,10 @@ def test_r5_a_custom_field_with_a_standard_heading_gets_a_different_column(sessi
     )
     session.flush()
     project = directory.create_project(
-        session, None, "Tower", custom_values={"client": "Typed"}, details=FULL
+        session, "Tower", custom_values={"client": "Typed"}, details=FULL
     )
     header, row = _projects_sheet(session)
-    assert header[5] == "Client" and row[5] == "Acme Ltd"
+    assert header[4] == "Client" and row[4] == "Acme Ltd"
     assert header[-1] == "Client (field)" and row[-1] == "Typed"
     assert project.custom_values == {"client": "Typed"}
 
@@ -563,9 +550,7 @@ def _seed_page(*, custom_key="") -> None:
             custom_fields.create_definition(
                 s, "project", "Site", "text", key=custom_key
             )
-        directory.create_project(
-            s, None, "Tower", "R18", details={"client_name": "Old"}
-        )
+        directory.create_project(s, "Tower", "R18", details={"client_name": "Old"})
     engine.dispose()
 
 
@@ -683,7 +668,6 @@ def test_ui_a_custom_field_labelled_client_does_not_hide_the_client_column():
         custom_fields.create_definition(s, "project", "Client", "text", key="cl")
         directory.create_project(
             s,
-            None,
             "Tower",
             custom_values={"cl": "Typed"},
             details={"client_name": "Built-in"},

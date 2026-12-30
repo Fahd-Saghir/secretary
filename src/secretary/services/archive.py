@@ -1,4 +1,4 @@
-"""Where sent documents are kept: Archive/<Client>/<Project>/<Year>/<Ref>.*"""
+"""Where sent documents are kept: Archive/<Project>/<Year>/<Ref>.*"""
 
 from __future__ import annotations
 
@@ -30,16 +30,13 @@ def safe_name(text: str) -> str:
 
 
 def relative_paths(
-    client_name: str | None,
     project_name: str,
     date: dt.date,
     ref: str,
     source_ext: str = "docx",
 ) -> tuple[str, str]:
     """(letter source, pdf) paths relative to the archive root, with forward slashes."""
-    folder = "/".join(
-        [safe_name(client_name or "No client"), safe_name(project_name), str(date.year)]
-    )
+    folder = f"{safe_name(project_name)}/{date.year}"
     stem = safe_name(ref)
     return f"{folder}/{stem}.{source_ext}", f"{folder}/{stem}.pdf"
 

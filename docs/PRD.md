@@ -3,11 +3,11 @@
 Status: Draft v0.1 | Owner: Fahed | Date: 2026-12-03
 
 ## 1. Summary
-Secretary is a local Windows tool that lets a subcontractor send recurring business emails (NOC, payment request, invoice, etc.) in a few clicks. The user picks a client, project and message type, fills in a few parameters, previews, and sends. The program generates the branded Word/PDF document from a template, assigns a reference number, emails it over SMTP, archives a soft copy, and logs everything.
+Secretary is a local Windows tool that lets a subcontractor send recurring business emails (NOC, payment request, invoice, etc.) in a few clicks. The user picks a project, an authority with its contacts and a message type, fills in a few parameters, previews, and sends. The program generates the branded Word/PDF document from a template, assigns a reference number, emails it over SMTP, archives a soft copy, and logs everything.
 
 ## 2. Users
 - **Primary user (dad):** non-technical subcontractor. Sends emails daily, never edits templates or config.
-- **Admin (Fahed):** installs the tool, sets up SMTP, and creates clients, projects and message types. Trains the primary user.
+- **Admin (Fahed):** installs the tool, sets up SMTP, and creates projects, authorities and message types. Trains the primary user.
 
 ## 3. Goals
 1. Sending a standard email takes under 1 minute, with no retyping of recurring information.
@@ -30,20 +30,20 @@ Secretary is a local Windows tool that lets a subcontractor send recurring busin
 - Fully offline apart from sending mail. All data local.
 
 ## 6. Core concepts and data model
-**Client** (company), **Project** (name, code, notes, status, a plain-text client, and three engineers with an optional name and email each) and **Authority** are independent records that can optionally be linked to each other.
-**Authority** (name, address, optional links to clients and projects) -> has many **Contacts** (title required, name and email optional; no unique rule). Contacts have no language: the letter language comes from the message type.
+**Project** (name, code, notes, status, a plain-text client, and three engineers with an optional name and email each) and **Authority** are independent records that can optionally be linked to each other. There are no separate client records: the client is the project's own text.
+**Authority** (name, address, optional links to projects) -> has many **Contacts** (title required, name and email optional; no unique rule). Contacts have no language: the letter language comes from the message type.
 **Message type** (admin-defined, see 7.4).
-**Document** = one sent item: client, project, authority, contact(s), message type, ref number, date, parameters used, language, file paths (.docx and PDF), send status.
+**Document** = one sent item: the client name as text (the project's Client when the letter was made), project, authority, contact(s), message type, ref number, date, parameters used, language, file paths (.docx and PDF), send status.
 **Invoice record** = created automatically for message types flagged "invoice": amount, issue date, due date, status (Sent / Paid / Overdue), paid date.
 **Ref counter**: per message type (scope rules TBD, see 9).
 **Send log**: timestamp, recipients, CC/BCC, subject, attachments, success or error message.
 
-Storage: SQLite database plus an archive folder `Archive/<Client>/<Project>/<Year>/<Ref>.docx|pdf`.
+Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.docx|pdf` (letters filed earlier under a client folder stay where they are).
 
 ## 7. Features
 
 ### 7.1 Send flow (P0)
-1. Pick the **authority**, then its **contact(s)** (multi-select; CC optional), then the **project** (the client is optional and only fills the letter). Email needs at least one contact and an email on every chosen contact; a PDF-only letter needs neither.
+1. Pick the **authority**, then its **contact(s)** (multi-select; CC optional), then the **project** (the client name in the letter comes from the project's Client text). Email needs at least one contact and an email on every chosen contact; a PDF-only letter needs neither.
 2. Pick **message type**, then **language** (only if the type offers a second language).
 3. Fill the type's **parameters** (see 7.4). Date defaults to today with a date picker; ref number is auto-suggested.
 4. **Preview**: shows the rendered email (subject and body) and the generated PDF. Body is editable if the message type allows.
@@ -69,28 +69,26 @@ Defined through an admin screen (no code edits). Each message type has:
 - **One shared Word letter template per language** (letterhead, stamp, layout), uploaded once in Settings; every message type uses it.
 - Email subject and email body templates per language.
 - Subject and text are **fixed per message type** (per language); the text can be edited for a single letter on the Send screen.
-- **Standard parameters** (always present, not configurable): client (name, address), authority (name, address), contact(s) (title, name, email; `contact` is the first chosen, `contacts` the list; `contact.role` is kept as an alias of the title), project (name, code, notes, `project.client` and `project.engineer1_name` ... `project.engineer3_email`), date, ref number, subject, body, and `recipient`, a ready-made block (the contact's title and name, then the authority's name and address) for the letter's "To" lines. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
+- **Standard parameters** (always present, not configurable): authority (name, address), contact(s) (title, name, email; `contact` is the first chosen, `contacts` the list; `contact.role` is kept as an alias of the title), project (name, code, notes, `project.client` and `project.engineer1_name` ... `project.engineer3_email`), date, ref number, subject, body, and `recipient`, a ready-made block (the contact's title and name, then the authority's name and address) for the letter's "To" lines. At send time the user chooses only the date; invoice types also ask for an amount and an optional due date.
 - **Ref number format**: configurable, **left empty for now** (see 9).
 - Flag: "tracked as invoice". Invoice types take an amount and optional due date at send time (available as `{{ amount }}` and `{{ due_date }}` in their subject and text); invoice records read their values from those.
 - Default CC and extra static attachments (optional).
 - No message types are shipped preconfigured: the admin creates all of them in-app.
 
-### 7.5 Clients, projects, authorities (P0, admin)
-- Add, edit, archive clients, projects and authorities; contacts are edited inside their authority. Anything used in a letter can only be archived, not deleted.
+### 7.5 Projects and authorities (P0, admin)
+- Add, edit, archive projects and authorities; contacts are edited inside their authority. Anything used in a letter can only be archived, not deleted.
 - Contacts belong to an authority and are selectable by title (and name) at send time.
 - Quick-add an authority (with its first contact) or a project from within the send flow.
 - Excel import/export has Authorities and Authority contacts sheets.
-- A project holds a plain-text **client** (not linked to the client records) and three **engineers** (optional name and email each), available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2, 3). They are stored and usable in letters; engineers are not emailed yet. The Projects sheet in Excel carries these seven columns.
+- A project holds a plain-text **client** and three **engineers** (optional name and email each), available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2, 3). They are stored and usable in letters; engineers are not emailed yet. The Projects sheet in Excel carries these seven columns.
 - **Custom project fields**: the admin defines extra fields for projects in-app (key, label, type: text, long text, number, date, dropdown, required flag, default), e.g. site, PO number, contract value. Values are entered per project and are available as placeholders in templates and email text (e.g. `{{project.po_number}}`) and shown on the project timeline header.
 
 ### 7.6 Reference numbers (P0 skeleton, format TBD)
-- The format is a per-message-type template string built from tokens: client abbreviation, date parts, sequence number, others to be defined.
-- Client gets an **abbreviation** field to support this.
-- Sequence is stored per message type; the scope (continuous, yearly reset, per client) is configurable. Uniqueness is enforced by the database.
-- v1 ships with the mechanism but **no preset formats** until the real structure is confirmed. (Built in M4: tokens `{client}` `{type}` `{yyyy}` `{yy}` `{mm}` `{dd}` `{seq:N}`; scopes continuous, yearly, per client; a type with no format falls back to `<type>-<seq>`.)
+- The reference is `SRM/<project code>/<number>`; each project counts its own messages across all message types, and uniqueness is enforced by the database. Client records no longer play a part in numbering.
+- (History: M4 built a per-message-type format with tokens and scopes, including a client abbreviation; the fixed project scheme replaced it in M6 and the client records were removed afterwards.)
 
 ### 7.7 Timeline (P0)
-- A **per-client timeline** and a **per-project timeline**: chronological list of all documents sent.
+- A **timeline** of all documents sent, optionally for one project, with a Client column (the client name kept on each letter): chronological list.
 - Columns: date, ref number, message type, project, authority, contacts, to (the emails as sent), status (and amount for invoices).
 - **Sortable** by any column and **filterable** by type, date range and status.
 - Clicking an item opens the archived PDF and shows its send details.
@@ -98,7 +96,7 @@ Defined through an admin screen (no code edits). Each message type has:
 ### 7.8 Invoice tracking (P0)
 - Status: Sent, Paid, Overdue (auto-computed when due date passes unpaid).
 - Mark as paid manually, with the paid date.
-- Outstanding dashboard: total outstanding and overdue, filterable by client and project.
+- Outstanding dashboard: total outstanding and overdue, filterable by project.
 
 ### 7.9 Settings and safety (P0)
 - SMTP host, port, security, sender name and address, BCC address. Configured by admin.

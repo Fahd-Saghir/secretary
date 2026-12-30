@@ -117,7 +117,7 @@ with db() as session:
     # ---- 2. date ---------------------------------------------------------------
     date = st.date_input("Date", value=dt.date.today(), format="DD/MM/YYYY")
 
-    # ---- 3. authority, then its contacts (the client does not limit them) ------
+    # ---- 3. authority, then its contacts ------------------------
     authorities = directory.list_authorities(session)
     authority = None
     if authorities:
@@ -210,7 +210,7 @@ with db() as session:
             if st.form_submit_button("Add project"):
                 try:
                     new = directory.create_project(
-                        session, None, p_name, p_code, "", p_values
+                        session, p_name, p_code, "", p_values
                     )
                     session.commit()
                     st.session_state["_new_project"] = new.id
@@ -289,24 +289,7 @@ with db() as session:
             )
         )
 
-    # the client is only filed with the letter: it fills the client name and address
-    # and names the archive folder, and never limits the contacts or projects
-    clients = directory.list_clients(session)
-    client_names = {0: "(no client)", **{c.id: c.name for c in clients}}
-    linked = [c.id for c in project.clients if c.id in client_names]
-    client_id = st.selectbox(
-        "Client (optional)",
-        list(client_names),
-        format_func=client_names.get,
-        index=list(client_names).index(linked[0]) if len(linked) == 1 else 0,
-        key=f"send_client_{project.id}",
-        help="Only fills the client name and address in the letter and names the "
-        "archive folder. It does not limit the contacts or projects you can pick.",
-    )
-    client = next((c for c in clients if c.id == client_id), None)
-
     draft = sending.Draft(
-        client=client,
         project=project,
         message_type=mt,
         language=language,
@@ -321,7 +304,7 @@ with db() as session:
     try:
         suggested_ref = sending.suggested_ref(session, draft)
     except ValueError as e:
-        st.warning(str(e))  # e.g. the client has no abbreviation
+        st.warning(str(e))  # e.g. the project has no code
         st.stop()
 
     # ---- the letter text -----------------------------------------------------

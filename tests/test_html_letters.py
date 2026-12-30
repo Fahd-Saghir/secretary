@@ -7,7 +7,7 @@ from secretary.services import documents
 from secretary.services import message_types as mts
 
 LETTER = (
-    "<html><body dir='rtl'><p>{{ ref }} {{ client.name }}</p>"
+    "<html><body dir='rtl'><p>{{ ref }} {{ project.client }}</p>"
     "<h1>{{ subject }}</h1><div>{{ body }}</div></body></html>"
 )
 
@@ -45,7 +45,7 @@ def test_render_html_escapes_values_and_keeps_line_breaks(tmp_path):
     mts.store_letter_template("en", LETTER.encode(), "html")
     ctx = {
         "ref": "R1",
-        "client": {"name": "A & B <i>"},
+        "project": {"client": "A & B <i>"},
         "subject": "S",
         "body": "one\ntwo <b>",
     }
@@ -64,7 +64,7 @@ def test_unknown_placeholder_in_html_is_a_render_error(tmp_path):
 
 def test_render_files_uses_html_path_and_reports_missing_engine(tmp_path, monkeypatch):
     mts.store_letter_template("en", LETTER.encode(), "html")
-    ctx = {"ref": "R1", "client": {"name": "C"}, "subject": "S", "body": "B"}
+    ctx = {"ref": "R1", "project": {"client": "C"}, "subject": "S", "body": "B"}
 
     def fake_pdf(html_path, pdf_path):
         pdf_path.write_bytes(b"%PDF-fake")

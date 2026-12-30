@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from secretary.db.models import Authority, Client, Contact, Project
+from secretary.db.models import Authority, Contact, Project
 from secretary.services import documents
 from secretary.services.documents import RenderError
 
@@ -12,18 +12,17 @@ SAMPLES = Path(__file__).parent.parent / "examples" / "templates"
 
 
 def _context(**overrides):
-    client = Client(name="Acme Co", abbreviation="ACME", address="Dubai, UAE")
     project = Project(
         name="Marina Tower",
         code="MT-01",
         notes="",
+        client_name="Acme Co",
         custom_values={"po_number": "PO-9"},
     )
     authority = Authority(name="SEWA", address="PO Box 1\nSharjah")
     contacts = [Contact(title="Plan Drawer", name="Sam Carter", email="sam@a.com")]
     params = {}
     context = documents.build_context(
-        client,
         project,
         contacts,
         dt.date(2026, 12, 4),
@@ -48,6 +47,8 @@ def test_context_dates_and_project_fields():
     assert ctx["date_long"] == "4 December 2026"
     assert ctx["date_iso"] == "2026-12-04"
     assert ctx["project"]["po_number"] == "PO-9"
+    assert ctx["project"]["client"] == "Acme Co"
+    assert "client" not in ctx
     assert ctx["contact"]["name"] == "Sam Carter"
 
 
@@ -68,7 +69,7 @@ def test_context_with_two_contacts_uses_the_first_as_contact():
     first = Contact(title="Chief", name="", email="")
     second = Contact(title="Clerk", name="Ann", email="a@x.com")
     ctx = documents.build_context(
-        None, Project(name="P", code="C", notes="", custom_values={}),
+        Project(name="P", code="C", notes="", custom_values={}),
         [first, second], dt.date(2026, 1, 1), "R", "", "", {},
     )  # fmt: skip
     assert ctx["contact"]["title"] == "Chief"
@@ -79,9 +80,7 @@ def test_context_with_two_contacts_uses_the_first_as_contact():
 
 def test_nothing_chosen_gives_empty_values_not_errors():
     project = Project(name="P", code="C", notes="", custom_values={})
-    ctx = documents.build_context(
-        None, project, [], dt.date(2026, 1, 1), "R", "", "", {}
-    )
+    ctx = documents.build_context(project, [], dt.date(2026, 1, 1), "R", "", "", {})
     fields = "{{ authority.name }}{{ authority.address }}{{ contact.name }}"
     fields += "{{ contact.title }}{{ contact.email }}{{ contact.role }}{{ recipient }}"
     assert documents.render_text(fields, ctx) == ""
@@ -180,9 +179,7 @@ def test_special_characters_survive_in_word_output(tmp_path):
 
 def test_project_field_cannot_hide_builtin_name():
     project = Project(name="Real", code="C", notes="", custom_values={"name": "Fake"})
-    ctx = documents.build_context(
-        Client(name="A"), project, [], dt.date(2026, 1, 1), "R", "", "", {}
-    )
+    ctx = documents.build_context(project, [], dt.date(2026, 1, 1), "R", "", "", {})
     assert ctx["project"]["name"] == "Real"
 
 

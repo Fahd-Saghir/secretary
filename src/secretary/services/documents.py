@@ -15,7 +15,7 @@ from jinja2 import StrictUndefined, TemplateSyntaxError, UndefinedError, meta
 from jinja2.sandbox import SandboxedEnvironment
 from markupsafe import Markup, escape
 
-from secretary.db.models import Authority, Client, Contact, CustomFieldDef, Project
+from secretary.db.models import Authority, Contact, CustomFieldDef, Project
 from secretary.services import letter_style, rich_text, word_copy
 from secretary.services.directory import PROJECT_DETAILS, contact_label
 
@@ -79,7 +79,6 @@ def long_date(date: dt.date, language: str = "en") -> str:
 
 
 def build_context(
-    client: Client | None,
     project: Project,
     contacts: list[Contact],
     date: dt.date,
@@ -93,12 +92,6 @@ def build_context(
 ) -> dict:
     """Everything a template can use. `contact` is the first selected contact."""
     context = {
-        # a letter may have no client: its client fields are then empty
-        "client": {
-            "name": client.name if client else "",
-            "abbreviation": client.abbreviation if client else "",
-            "address": client.address if client else "",
-        },
         # built-ins last, so a field that shares a built-in name cannot hide it
         "project": {
             **project.custom_values,

@@ -7,18 +7,17 @@ import pytest
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import func, select
 
-from secretary.db.models import Authority, Client, Document, Project
+from secretary.db.models import Authority, Document, Project
 from secretary.services import custom_fields, directory, transfer
 from secretary.services import message_types as mts
 
 
-def _sent(session, client, project):
+def _sent(session, project):
     mt = mts.create_message_type(session, "NOC", "en")
     session.add(
         Document(
             ref="SRM/R18/001",
             message_type_id=mt.id,
-            client_id=client.id,
             project_id=project.id,
             language="en",
             doc_date=dt.date(2026, 12, 4),
@@ -42,25 +41,9 @@ def _book(**sheets) -> bytes:
 # ---- delete ---------------------------------------------------------------------
 
 
-def test_unused_client_is_deleted_but_its_authorities_and_projects_stay(session):
-    client = directory.create_client(session, "Acme")
-    authority = directory.create_authority(session, "SEWA")
-    directory.set_links(authority, clients=[client])
-    directory.create_project(session, client, "Tower", "R18")
-    directory.delete_client(session, client)
-    session.expire_all()
-    assert session.scalar(select(func.count()).select_from(Client)) == 0
-    for model in (Authority, Project):
-        assert session.scalar(select(func.count()).select_from(model)) == 1
-    assert session.scalars(select(Authority)).one().clients == []
-
-
-def test_client_and_project_with_sent_letters_cannot_be_deleted(session):
-    client = directory.create_client(session, "Acme")
-    project = directory.create_project(session, client, "Tower", "R18")
-    _sent(session, client, project)
-    with pytest.raises(ValueError, match="Archive it instead"):
-        directory.delete_client(session, client)
+def test_project_with_sent_letters_cannot_be_deleted(session):
+    project = directory.create_project(session, "Tower", "R18")
+    _sent(session, project)
     with pytest.raises(ValueError, match="Archive it instead"):
         directory.delete_project(session, project)
     assert session.get(Project, project.id) is not None
@@ -69,23 +52,24 @@ def test_client_and_project_with_sent_letters_cannot_be_deleted(session):
 # ---- export and import --------------------------------------------------------------
 
 
-def test_export_has_the_authority_sheets_and_no_contacts_sheet(session):
+def test_export_has_the_authority_sheets_and_no_clients_or_contacts_sheet(session):
     authority = directory.create_authority(session, "SEWA", "PO Box 1")
     directory.create_contact(session, authority, "Plan Drawer", "Sam", "sam@x.com")
     out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
     assert out.sheetnames == [
-        "Clients",
         "Projects",
         "Authorities",
         "Authority contacts",
         "Message types",
     ]
-    assert [c.value for c in out["Authorities"][1]] == [
+    assert [c.value for c in out["Authorities"][1]] == ["Name", "Address", "Projects"]
+    assert [c.value for c in out["Projects"][1]][:4] == [
         "Name",
-        "Address",
-        "Clients",
-        "Projects",
+        "Code",
+        "Status",
+        "Notes",
     ]
+    assert "Clients" not in [c.value for c in out["Projects"][1]]
     assert [c.value for c in out["Authority contacts"][1]] == [
         "Authority",
         "Name",
@@ -102,34 +86,35 @@ def test_export_has_the_authority_sheets_and_no_contacts_sheet(session):
 
 def test_export_then_import_into_an_empty_database_round_trips(session):
     custom_fields.create_definition(session, "project", "PO Number", "text")
-    client = directory.create_client(session, "Acme", "ACME", "n", "Dubai\nUAE")
     project = directory.create_project(
-        session, client, "Tower", "R18", "", {"po_number": "7"}
+        session,
+        "Tower",
+        "R18",
+        "",
+        {"po_number": "7"},
+        {"client_name": "Acme"},
     )
     authority = directory.create_authority(session, "SEWA", "PO Box 1\nSharjah")
-    directory.set_links(authority, clients=[client], projects=[project])
+    directory.set_links(authority, projects=[project])
     directory.create_contact(session, authority, "Plan Drawer", "", "")
     directory.create_contact(session, authority, "Engineer", "Sam", "sam@x.com")
     data = transfer.export_workbook(session)
 
-    for model in (Authority, Project, Client):
+    for model in (Authority, Project):
         for row in session.scalars(select(model)):
             session.delete(row)
     session.flush()
     report = transfer.import_workbook(session, data)
     assert report.ok and not report.skipped, (report.errors, report.skipped)
+    assert report.notes == []
     assert report.created == {
-        "Clients": 1,
         "Projects": 1,
         "Authorities": 1,
         "Authority contacts": 2,
         "Message types": 0,
     }
-    client = session.scalars(select(Client)).one()
-    assert (client.abbreviation, client.address) == ("ACME", "Dubai\nUAE")
     authority = session.scalars(select(Authority)).one()
     assert authority.address == "PO Box 1\nSharjah"
-    assert [c.name for c in authority.clients] == ["Acme"]
     assert [p.name for p in authority.projects] == ["Tower"]
     assert [(c.title, c.name, c.email) for c in authority.contacts] == [
         ("Plan Drawer", "", ""),
@@ -137,18 +122,17 @@ def test_export_then_import_into_an_empty_database_round_trips(session):
     ]
     project = session.scalars(select(Project)).one()
     assert (project.code, project.custom_values["po_number"]) == ("R18", "7")
+    assert project.client_name == "Acme"
 
 
 def test_import_updates_existing_rows_and_adds_new_ones(session):
-    client = directory.create_client(session, "Acme", "ACME")
     authority = directory.create_authority(session, "SEWA", "Old address")
     directory.create_contact(session, authority, "Engineer", "Sam", "old@x.com")
     data = _book(
-        Clients=[["Name", "Abbreviation"], ["acme", "AC"], ["Beta", "BETA"]],
         Authorities=[
-            ["Name", "Address", "Clients"],
-            ["sewa", "New address", "Acme"],
-            ["DEWA", "", "Beta; Acme"],
+            ["Name", "Address", "Projects"],
+            ["sewa", "New address", ""],
+            ["DEWA", "", "Mall"],
         ],
         **{
             "Authority contacts": [
@@ -157,50 +141,46 @@ def test_import_updates_existing_rows_and_adds_new_ones(session):
                 ["DEWA", "Lee", "Clerk", ""],
             ]
         },
-        Projects=[["Name", "Code", "Clients"], ["Mall", "B1", "Beta"]],
+        Projects=[["Name", "Code", "Client"], ["Mall", "B1", "Beta"]],
     )
     report = transfer.import_workbook(session, data)
     assert report.ok and not report.skipped, (report.errors, report.skipped)
     assert report.created == {
-        "Clients": 1,
         "Projects": 1,
         "Authorities": 1,
         "Authority contacts": 1,
         "Message types": 0,
     }
     assert report.updated == {
-        "Clients": 1,
         "Projects": 0,
         "Authorities": 1,
         "Authority contacts": 1,
         "Message types": 0,
     }
-    assert client.abbreviation == "AC"
     assert (authority.name, authority.address) == ("sewa", "New address")
     (sam,) = authority.contacts
     assert (sam.name, sam.title, sam.email) == ("Sam", "Engineer", "new@x.com")
     dewa = next(a for a in directory.list_authorities(session) if a.name == "DEWA")
-    assert sorted(c.name for c in dewa.clients) == ["Beta", "acme"]
     assert [(c.title, c.name) for c in dewa.contacts] == [("Clerk", "Lee")]
     (mall,) = directory.list_projects(session)
-    assert [c.name for c in mall.clients] == ["Beta"]
+    assert (mall.client_name, [a.name for a in mall.authorities]) == ("Beta", ["DEWA"])
 
 
 def test_one_bad_authority_row_imports_nothing_and_lists_every_problem(session):
     data = _book(
-        Clients=[["Name"], ["Good Co"]],
         Authorities=[
-            ["Name", "Clients"],
-            ["", "Good Co"],
+            ["Name", "Projects"],
+            ["", "Tower"],
             ["Sewa", "Nobody Ltd"],
         ],
+        Projects=[["Name"], ["Tower"]],
     )
     report = transfer.import_workbook(session, data)
     assert not report.ok
     assert len(report.errors) == 2
     assert "Authorities row 2" in report.errors[0] and "required" in report.errors[0]
-    assert "unknown client" in report.errors[1]
-    assert session.scalar(select(func.count()).select_from(Client)) == 0
+    assert "unknown project 'Nobody Ltd'" in report.errors[1]
+    assert session.scalar(select(func.count()).select_from(Project)) == 0
 
 
 def test_bad_contact_rows_are_skipped_and_the_rest_is_imported(session):
@@ -247,46 +227,40 @@ def test_an_ambiguous_contact_row_is_skipped(session):
 
 def test_an_old_workbook_with_a_contacts_sheet_is_refused_and_changes_nothing(session):
     data = _book(
-        Clients=[["Name"], ["Acme"]],
+        Projects=[["Name"], ["Tower"]],
         Contacts=[["Name", "Email"], ["Sam", "sam@x.com"]],
     )
     report = transfer.import_workbook(session, data)
     assert report.errors == [transfer.OLD_FORMAT_MESSAGE]
     assert "Export a fresh workbook" in report.errors[0]
-    assert session.scalar(select(func.count()).select_from(Client)) == 0
+    assert session.scalar(select(func.count()).select_from(Project)) == 0
 
 
 def test_links_survive_an_export_and_import_and_are_only_added(session):
-    acme = directory.create_client(session, "Acme")
-    tower = directory.create_project(session, acme, "Tower", "R1")
-    loose = directory.create_project(session, None, "Loose", "R2")
+    tower = directory.create_project(session, "Tower", "R1")
+    loose = directory.create_project(session, "Loose", "R2")
     sewa = directory.create_authority(session, "SEWA")
-    directory.set_links(sewa, clients=[acme], projects=[tower, loose])
+    directory.set_links(sewa, projects=[tower, loose])
     data = transfer.export_workbook(session)
 
-    directory.set_links(sewa, clients=[], projects=[])  # unlink, then re-import
-    directory.set_links(tower, clients=[])
+    directory.set_links(sewa, projects=[])  # unlink, then re-import
     session.flush()
     report = transfer.import_workbook(session, data)
     assert report.ok, report.errors
     session.expire_all()
-    assert [c.name for c in tower.clients] == ["Acme"]
-    assert loose.clients == []
     assert sorted(p.name for p in sewa.projects) == ["Loose", "Tower"]
-    assert [c.name for c in sewa.clients] == ["Acme"]
 
     # an import never removes a link that the sheet leaves out
-    directory.set_links(loose, clients=[acme])
-    again = _book(Projects=[["Name", "Clients"], ["Loose", ""]])
+    again = _book(Authorities=[["Name", "Projects"], ["SEWA", "Tower"]])
     assert transfer.import_workbook(session, again).ok
-    assert [c.name for c in loose.clients] == ["Acme"]
+    assert sorted(p.name for p in sewa.projects) == ["Loose", "Tower"]
 
 
 def test_unknown_names_in_a_link_cell_are_reported(session):
-    data = _book(Projects=[["Name", "Clients"], ["Tower", "Nobody"]])
+    data = _book(Authorities=[["Name", "Projects"], ["SEWA", "Nobody"]])
     report = transfer.import_workbook(session, data)
-    assert "unknown client 'Nobody'" in report.errors[0]
-    assert directory.list_projects(session) == []
+    assert "unknown project 'Nobody'" in report.errors[0]
+    assert directory.list_authorities(session) == []
 
 
 def test_message_types_import_export_one_row_per_language(session):
@@ -337,25 +311,23 @@ def test_message_type_with_a_bad_placeholder_imports_nothing(session):
 def test_bad_files_are_reported_not_raised(session):
     assert "not a valid Excel" in transfer.import_workbook(session, b"nope").errors[0]
     assert (
-        "no Clients, Projects, Authorities"
+        "no Projects, Authorities"
         in transfer.import_workbook(session, _book(Other=[["x"]])).errors[0]
     )
-    missing = transfer.import_workbook(session, _book(Clients=[["Company"], ["X"]]))
+    missing = transfer.import_workbook(session, _book(Projects=[["Company"], ["X"]]))
     assert "missing column" in missing.errors[0]
 
 
 def test_blank_or_missing_cells_never_erase_stored_values(session):
-    client = directory.create_client(
-        session, "Acme", "ACME", notes="n", address="Sharjah"
+    project = directory.create_project(
+        session, "Mall", "B1", "big", {}, {"client_name": "Acme"}
     )
-    project = directory.create_project(session, client, "Mall", "B1", "big", {})
     project.status = "closed"
     authority = directory.create_authority(session, "SEWA", "PO Box 1")
     contact = directory.create_contact(session, authority, "Eng", "Sam", "sam@x.com")
     session.flush()
     data = _book(
-        Clients=[["Name", "Abbreviation"], ["Acme", "ACME"]],
-        Projects=[["Name", "Clients"], ["Mall", "Acme"]],
+        Projects=[["Name", "Client"], ["Mall", ""]],
         Authorities=[["Name", "Address"], ["SEWA", ""]],
         **{
             "Authority contacts": [
@@ -366,8 +338,8 @@ def test_blank_or_missing_cells_never_erase_stored_values(session):
     )
     report = transfer.import_workbook(session, data)
     assert report.ok, report.errors
-    assert (client.notes, client.address) == ("n", "Sharjah")
     assert (project.code, project.notes, project.status) == ("B1", "big", "closed")
+    assert project.client_name == "Acme"
     assert (authority.address, contact.email) == ("PO Box 1", "sam@x.com")
 
 
@@ -396,14 +368,14 @@ def test_blank_invoice_cell_keeps_invoice_tracking(session):
 
 
 def test_export_survives_control_characters(session):
-    directory.create_client(session, "Acme", notes="pasted\x0bfrom\x0cWord")
+    directory.create_project(session, "Mall", notes="pasted\x0bfrom\x0cWord")
     out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
-    assert out["Clients"]["D2"].value == "pastedfromWord"
+    assert out["Projects"]["D2"].value == "pastedfromWord"
 
 
 def test_project_field_named_like_a_standard_column_does_not_clash(session):
     custom_fields.create_definition(session, "project", "Status", "text")
-    project = directory.create_project(session, None, "Mall", "B1", "", {"status": "x"})
+    project = directory.create_project(session, "Mall", "B1", "", {"status": "x"})
     session.flush()
     out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
     headers = [c.value for c in out["Projects"][1]]
@@ -413,18 +385,14 @@ def test_project_field_named_like_a_standard_column_does_not_clash(session):
     assert project.custom_values["status"] == "x"
 
 
-def test_semicolon_is_refused_in_client_and_project_names(session):
+def test_semicolon_is_refused_in_project_names(session):
     with pytest.raises(ValueError, match="cannot contain ';'"):
-        directory.create_client(session, "A; B")
-    with pytest.raises(ValueError, match="cannot contain ';'"):
-        directory.create_project(session, None, "A; B")
+        directory.create_project(session, "A; B")
 
 
 def test_blank_project_field_cell_keeps_the_stored_value(session):
     custom_fields.create_definition(session, "project", "PO number", "text")
-    project = directory.create_project(
-        session, None, "Mall", "B1", "", {"po_number": "77"}
-    )
+    project = directory.create_project(session, "Mall", "B1", "", {"po_number": "77"})
     session.flush()
     data = _book(Projects=[["Name", "PO number"], ["Mall", ""]])
     assert transfer.import_workbook(session, data).ok

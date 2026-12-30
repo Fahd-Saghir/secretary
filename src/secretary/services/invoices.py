@@ -60,7 +60,6 @@ def status(invoice: Invoice, today: dt.date) -> str:
 def list_invoices(
     session: Session,
     today: dt.date,
-    client_id: int | None = None,
     project_id: int | None = None,
     state: str = "",
     limit: int | None = 500,
@@ -72,7 +71,6 @@ def list_invoices(
         select(Invoice)
         .join(Document)
         .options(
-            joinedload(Invoice.document).joinedload(Document.client),
             joinedload(Invoice.document).joinedload(Document.project),
         )
         .order_by(
@@ -84,8 +82,6 @@ def list_invoices(
     )
     if limit is not None:
         stmt = stmt.limit(limit)
-    if client_id:
-        stmt = stmt.where(Document.client_id == client_id)
     if project_id:
         stmt = stmt.where(Document.project_id == project_id)
     if state == "unpaid":

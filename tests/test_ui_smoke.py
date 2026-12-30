@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 import secretary.ui
 from secretary.db import init_db, make_engine, session_scope
-from secretary.db.models import Authority, Client, Contact, Document
+from secretary.db.models import Authority, Contact, Document
 from secretary.services import directory
 from secretary.services import message_types as mts
 
@@ -105,10 +105,11 @@ def _seed_directory():
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
-        client = directory.create_client(s, "Acme Co", "ACME", address="Dubai\nUAE")
-        project = directory.create_project(s, client, "Tower", "R18")
+        project = directory.create_project(
+            s, "Tower", "R18", details={"client_name": "Acme Co"}
+        )
         authority = directory.create_authority(s, "SEWA", "PO Box 1\nSharjah")
-        directory.set_links(authority, clients=[client], projects=[project])
+        directory.set_links(authority, projects=[project])
         directory.create_contact(s, authority, "Plan Drawer", "Sam Carter", "sam@x.com")
         directory.create_contact(s, authority, "Chief")
     engine.dispose()
@@ -119,79 +120,30 @@ def _select_row(at, key):
     at.session_state[key] = {"selection": {"rows": [0], "columns": [], "cells": []}}
 
 
-def test_clients_page_lists_the_three_kinds_with_their_links():
+def test_clients_page_lists_projects_and_authorities_with_their_links():
     _seed_directory()
     tables = {}
-    for tab in ("Clients", "Projects", "Authorities"):  # only the open tab is built
+    for tab in ("Projects", "Authorities"):  # only the open tab is built
         at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
         at.session_state["clients_page_tab"] = tab
         at.run()
         assert not at.exception
         tables[tab] = at.dataframe[0].value
-    assert tables["Clients"].iloc[0]["Projects"] == "Tower"
-    assert tables["Clients"].iloc[0]["Authorities"] == "SEWA"
     projects = tables["Projects"]
-    assert (
-        projects.iloc[0]["Code"] == "R18" and projects.iloc[0]["Clients"] == "Acme Co"
-    )
+    assert projects.iloc[0]["Code"] == "R18" and projects.iloc[0]["Client"] == "Acme Co"
     assert projects.iloc[0]["Authorities"] == "SEWA"
+    assert "Clients" not in projects.columns
     authority = tables["Authorities"].iloc[0]
     assert (authority["Name"], authority["Address"]) == ("SEWA", "PO Box 1\nSharjah")
     assert authority["Contacts"] == "Plan Drawer – Sam Carter; Chief"
-    assert (authority["Clients"], authority["Projects"]) == ("Acme Co", "Tower")
-
-
-def test_deleting_a_client_asks_first_and_keeps_its_projects():
-    _seed_directory()
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    _select_row(at, "clients_table_0_False")
-    at.run()
-    assert not at.exception
-    next(b for b in at.button if b.label.startswith("Delete client")).click().run()
-    assert any("cannot be undone" in w.value for w in at.warning)
-    next(b for b in at.button if b.label == "Yes, delete").click().run()
-    assert not at.exception and not at.error
-    engine = make_engine()
-    with session_scope(engine) as s:
-        assert s.scalars(select(Client)).all() == []
-        assert len(directory.list_projects(s)) == 1
-    engine.dispose()
-
-
-def test_selected_projects_can_be_moved_to_another_client_in_one_go():
-    engine = make_engine()
-    init_db(engine)
-    with session_scope(engine) as s:
-        a = directory.create_client(s, "Acme")
-        directory.create_client(s, "Beta")
-        directory.create_project(s, a, "Alpha", "R1")
-        directory.create_project(s, a, "Bravo", "R2")
-    engine.dispose()
-    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-    at.session_state["clients_page_tab"] = "Projects"
-    at.session_state["projects_table_0_False"] = {
-        "selection": {"rows": [0, 1], "columns": [], "cells": []}
-    }
-    at.run()
-    assert not at.exception
-    next(r for r in at.radio if r.label == "What to do").set_value("replace")
-    next(m for m in at.multiselect if m.label == "Clients").select(2)  # Beta
-    at.run()
-    next(b for b in at.button if b.label == "Apply").click().run()
-    assert not at.exception and not at.error
-    engine = make_engine()
-    with session_scope(engine) as s:
-        assert [[c.name for c in p.clients] for p in directory.list_projects(s)] == [
-            ["Beta"],
-            ["Beta"],
-        ]
-    engine.dispose()
+    assert authority["Projects"] == "Tower"
+    assert "Clients" not in tables["Authorities"].columns
 
 
 def _edit_page(pick_key, record_id):
     at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
     kind = pick_key.split("_")[2]  # edit_pick_<kind>_<gen>_<archived>
-    tabs = {"client": "Clients", "project": "Projects", "authority": "Authorities"}
+    tabs = {"project": "Projects", "authority": "Authorities"}
     at.session_state["clients_page_tab"] = tabs[kind]
     at.session_state[pick_key] = record_id
     return at.run()
@@ -203,13 +155,13 @@ def test_authority_details_and_links_can_be_changed():
     assert not at.exception
     next(t for t in at.text_input if t.label == "Authority name").input("SEWA North")
     next(a for a in at.text_area if a.label.startswith("Address")).input("PO Box 9")
-    next(m for m in at.multiselect if m.label == "Clients").unselect(1)
+    next(m for m in at.multiselect if m.label == "Projects").unselect(1)
     next(b for b in at.button if b.label == "Save authority").click().run()
     assert not at.exception and not at.error
     engine = make_engine()
     with session_scope(engine) as s:
         authority = directory.list_authorities(s)[0]
-        assert (authority.name, authority.address, authority.clients) == (
+        assert (authority.name, authority.address, authority.projects) == (
             "SEWA North",
             "PO Box 9",
             [],
@@ -352,20 +304,20 @@ def test_an_authority_that_was_used_is_kept_and_an_unused_one_is_deleted():
     engine.dispose()
 
 
-def test_project_code_and_client_details_can_be_changed():
+def test_project_code_and_client_text_can_be_changed():
     _seed_directory()
     at = _edit_page("edit_pick_project_0_False", 1)
     next(t for t in at.text_input if t.label == "Project code").input("R99")
     next(b for b in at.button if b.label == "Save project").click().run()
     assert not at.exception and not at.error
-    at = _edit_page("edit_pick_client_0_False", 1)
-    next(t for t in at.text_input if t.label == "Abbreviation").input("AC")
-    next(b for b in at.button if b.label == "Save client").click().run()
+    at = _edit_page("edit_pick_project_0_False", 1)
+    next(t for t in at.text_input if t.label == "Client").input("Beta Co")
+    next(b for b in at.button if b.label == "Save project").click().run()
     assert not at.exception and not at.error
     engine = make_engine()
     with session_scope(engine) as s:
-        assert directory.list_projects(s)[0].code == "R99"
-        assert directory.list_clients(s)[0].abbreviation == "AC"
+        project = directory.list_projects(s)[0]
+        assert (project.code, project.client_name) == ("R99", "Beta Co")
     engine.dispose()
 
 
@@ -380,27 +332,25 @@ def test_after_saving_the_edit_form_closes_and_links_are_fresh():
     assert at.session_state["_gen"] == 1
 
 
-def test_client_and_project_forms_pick_authorities_including_archived_ones():
+def test_the_project_form_picks_authorities_including_archived_ones():
     _seed_directory()
     engine = make_engine()
     with session_scope(engine) as s:
         old = directory.create_authority(s, "Old Authority")
         directory.set_archived(s, old, True)
     engine.dispose()
-    for key in ("edit_pick_client_0_False", "edit_pick_project_0_False"):
-        at = _edit_page(key, 1)
-        picker = next(m for m in at.multiselect if m.label == "Authorities")
-        assert picker.options == ["Old Authority (archived)", "SEWA"]
-        assert picker.value == [1]
+    at = _edit_page("edit_pick_project_0_False", 1)
+    picker = next(m for m in at.multiselect if m.label == "Authorities")
+    assert picker.options == ["Old Authority (archived)", "SEWA"]
+    assert picker.value == [1]
 
 
 def _seed_projects(names=("Alpha", "Bravo", "Charlie")):
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
-        client = directory.create_client(s, "Acme")
         for i, name in enumerate(names):
-            directory.create_project(s, client, name, f"R{i}")
+            directory.create_project(s, name, f"R{i}")
     engine.dispose()
 
 
@@ -478,30 +428,24 @@ def test_a_project_with_letters_is_kept_while_the_others_are_deleted():
     engine.dispose()
 
 
-def test_several_clients_and_several_authorities_can_be_deleted_at_once():
+def test_several_authorities_can_be_deleted_at_once():
     engine = make_engine()
     init_db(engine)
     with session_scope(engine) as s:
         for name in ("One", "Two", "Three"):
-            directory.create_client(s, name)
             directory.create_authority(s, name)
     engine.dispose()
-    for tab, key, kind in (
-        ("Clients", "clients_table_0_False", "client"),
-        ("Authorities", "authorities_table_0_False", "authority"),
-    ):
-        at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
-        at.session_state["clients_page_tab"] = tab
-        _select_rows(at, key, [0, 1])  # both lists are sorted by name
-        at.run()
-        assert not at.exception
-        assert any(b.label.startswith("Delete 2 selected") for b in at.button)
-        _delete_all_selected(at)
-        assert not at.exception and not at.error
-        assert at.session_state["clients_page_tab"] == tab
+    at = AppTest.from_file(str(PAGES / "clients.py"), default_timeout=30)
+    at.session_state["clients_page_tab"] = "Authorities"
+    _select_rows(at, "authorities_table_0_False", [0, 1])  # sorted by name
+    at.run()
+    assert not at.exception
+    assert any(b.label.startswith("Delete 2 selected") for b in at.button)
+    _delete_all_selected(at)
+    assert not at.exception and not at.error
+    assert at.session_state["clients_page_tab"] == "Authorities"
     engine = make_engine()
     with session_scope(engine) as s:
-        assert [c.name for c in directory.list_clients(s)] == ["Two"]
         assert [a.name for a in directory.list_authorities(s)] == ["Two"]
     engine.dispose()
 

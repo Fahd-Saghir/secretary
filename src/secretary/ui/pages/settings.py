@@ -464,7 +464,7 @@ st.subheader("Email note")
 st.caption(
     "The email body is only this short note; the full letter is the attached PDF. "
     "You can use `{{ contact.title }}`, `{{ contact.name }}`, `{{ authority.name }}`, "
-    "`{{ ref }}`, `{{ project.name }}` and `{{ client.name }}`. Leave empty to "
+    "`{{ ref }}`, `{{ project.name }}` and `{{ project.client }}`. Leave empty to "
     "restore the default."
 )
 for code, language in mts.LANGUAGES.items():

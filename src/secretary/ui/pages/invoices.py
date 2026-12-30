@@ -22,12 +22,7 @@ show_flash()
 today = dt.date.today()
 
 with db() as session:
-    clients = directory.list_clients(session, include_archived=True)
-    col1, col2, col3 = st.columns(3)
-    client_names = {0: "All clients", **{c.id: c.name for c in clients}}
-    client_id = col1.selectbox(
-        "Client", list(client_names), format_func=client_names.get
-    )
+    col1, col2 = st.columns(2)
     project_names = {
         0: "All projects",
         **{
@@ -35,16 +30,16 @@ with db() as session:
             for p in directory.list_projects(session, include_archived=True)
         },
     }
-    project_id = col2.selectbox(
+    project_id = col1.selectbox(
         "Project", list(project_names), format_func=project_names.get
     )
-    state = col3.selectbox(
+    state = col2.selectbox(
         "Status",
         [""] + list(invoices.STATUSES),
         format_func=lambda s: invoices.STATUSES.get(s, "All"),
     )
 
-    scope = {"client_id": client_id or None, "project_id": project_id or None}
+    scope = {"project_id": project_id or None}
     # totals are over everything unpaid in scope, whatever the table shows
     totals = invoices.totals(
         invoices.list_invoices(session, today, state="unpaid", limit=None, **scope),
@@ -69,7 +64,7 @@ with db() as session:
         [
             {
                 "Ref": i.document.ref,
-                "Client": i.document.client.name if i.document.client else "",
+                "Client": i.document.client_name,
                 "Project": i.document.project.name,
                 "Issued": i.document.doc_date,
                 "Due": i.due_date,
