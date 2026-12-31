@@ -9,13 +9,13 @@ Flowcharts of every workflow (create a letter, reference numbers, uploads, Histo
 ## Status
 Early development.
 - M0 project setup: done
-- M1 foundation: clients, contacts, projects, custom project fields, SMTP settings with test email: done
+- M1 foundation: projects, recipients, custom project fields, SMTP settings with test email: done
 - M2 message types and documents: message types, English/Arabic Word templates, email text, test render to Word and PDF: done
-- M3 send flow: pick client, project, contacts and message type, fill the fields, preview the PDF, send with the PDF attached and a BCC copy, archive the files, and keep a send log: done
+- M3 send flow: pick recipient, project and message type, fill the fields, preview the PDF, create the letter, archive the files, and keep a send log (sending the PDF by email with a BCC copy is built but switched off for now): done
 - M4 reference numbers and invoices: a configurable reference format per message type (tokens, restart rules), invoice records created on send, an Invoices page with outstanding and overdue totals and mark-as-paid: done
-- M5 timelines, backup and polish: a Timeline page per client or project, one-click backup, Arabic month names in dates, quick-add contact and project on the Create a letter page: done
+- M5 timelines, backup and polish: a Timeline page per project, one-click backup, Arabic month names in dates: done (the quick-add of contacts and projects on Create a letter was removed later)
 - Create a letter rework: three choices (the email ones greyed out), no quick-add, **Preview PDF** and **Download softcopy**: done
-- M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, recipient comes from client/project/contact, Send asks only for the date (and amount for invoices): done. Follow-up round: fixed reference `SRM/<project code>/<number>`, official/unofficial stamp switch, independent, optionally linked clients, projects and contacts with delete and Excel import/export, a simpler message type page. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
+- M6 simple letters: one shared Word letter per language, message types are just a fixed subject and text, the recipient and project are picked on the page, Send asks only for the date (and amount for invoices): done. Follow-up round: fixed reference `SRM/<project code>/<number>`, official/unofficial stamp switch, independent, optionally linked projects and recipients with delete and Excel import/export, a simpler message type page. Upgrading an existing database needs the letters uploaded in Settings once, and message types rewritten if they used custom fields (a backup of the old database is kept)
 
 Sample templates (fake, English and Arabic) are in `examples/templates/`; regenerate them with `uv run python examples/make_sample_templates.py`.
 
@@ -23,7 +23,7 @@ Sample templates (fake, English and Arabic) are in `examples/templates/`; regene
 - Letter style and variable table: a table of every variable on Settings and Message types (with Excel download), per-language paper, margins, font, size and line spacing for the letter text, a separate stamp image you can place, rotate and size, a sample-letter preview, and download of the current letter template: done
 - Project client and engineers: a project has a plain-text **Client** and up to three engineers (an optional name and an optional email each), all usable in letters; existing projects get their Client filled in automatically: done
 - Clients removed: there is no separate client list any more. A project's own **Client** box is the client (printed with `{{ project.client }}`); Create a letter, Timeline, Invoices, Send log, the Excel workbook and the archive folders no longer use client records, and old letters keep the client name they were made with: done
-- Daily-use polish: the navy sidebar no longer depends on how the app is started, the email password is entered in Settings (no terminal), backups run by themselves once a day and can be restored with one command, Send asks for confirmation before emailing, Excel import never blanks stored values, and a typo in an email note can no longer use up reference numbers
+- Daily-use polish: the navy sidebar no longer depends on how the app is started, the email password is entered in Settings (no terminal), backups run by themselves once a day and can be restored with one command, Excel import never blanks stored values, and a typo in an email note can no longer use up reference numbers
 
 ## Requirements
 - Windows with Microsoft Word installed (used for PDF conversion)

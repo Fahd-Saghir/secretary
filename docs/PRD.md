@@ -46,9 +46,9 @@ Storage: SQLite database plus an archive folder `Archive/<Project>/<Year>/<Ref>.
 1. Pick the **recipient** (optional) and the **project** (the client name in the letter comes from the project's Client text).
 2. Pick **message type**, then **language** (only if the type offers a second language).
 3. Fill the type's **parameters** (see 7.4). Date defaults to today with a date picker; ref number is auto-suggested.
-4. **Preview**: shows the rendered email (subject and body) and the generated PDF. Body is editable if the message type allows.
+4. **Preview PDF**: shows the generated letter (subject and body filled in) on the page and saves nothing. The letter text is editable.
 5. **Download softcopy**: the Word/HTML file and the PDF are made first; only when both exist are the ref number kept, the files archived and the log written, all together. If the PDF cannot be made, nothing is written and the number is used by the next letter. Emailing the PDF (step 6 and the BCC rule below) is built but not offered on this page for now: a recipient has no email address.
-6. On SMTP failure the document is not marked as sent, the error is shown plainly, and the ref number is kept (not reused) and flagged in the log.
+6. (Email path, switched off for now.) On SMTP failure the document is not marked as sent, the error is shown plainly, and the ref number is kept (not reused) and flagged in the log.
 
 Every email is BCC'd to the primary user's address (configurable).
 
