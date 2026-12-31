@@ -13,6 +13,7 @@ from secretary.services.settings import (
     load_smtp,
     save_smtp,
 )
+from secretary.services.times import uae_time
 from secretary.ui.common import (
     WORD_MIME,
     db,
@@ -151,9 +152,10 @@ if backup_folder:
                 st.success(f"Backup saved to {made}")
     existing = backup.list_backups(backup_folder)
     if existing:
-        st.write(
-            f"**Last backup:** {backup.backup_time(existing[0]) or existing[0].name}"
-        )
+        made_at = backup.backup_time(existing[0])
+        # the folder name holds the computer's own time; show it as UAE time
+        shown = uae_time(made_at.astimezone()) if made_at else existing[0].name
+        st.write(f"**Last backup:** {shown}")
         st.caption(f"{len(existing)} backups in this folder.")
 
 # ---- letter templates --------------------------------------------------------

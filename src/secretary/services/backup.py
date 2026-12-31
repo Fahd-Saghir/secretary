@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from secretary.db.models import Setting
 from secretary.db.session import data_dir
+from secretary.services.times import uae_time
 
 PREFIX = "secretary-backup-"
 STAMP = "%Y%m%d-%H%M%S"
@@ -198,7 +199,9 @@ def warning(session: Session, now: dt.datetime | None = None) -> str:
     if not times:
         return "No backup has been made yet. Make one under Settings."
     if now - max(times) > STALE_AFTER:
-        return f"The last backup was on {max(times):%d/%m/%Y}. Make a new one under Settings."
+        # folder names hold the computer's own time; show it as UAE time
+        last = uae_time(max(times).astimezone())
+        return f"The last backup was on {last:%d/%m/%Y}. Make a new one under Settings."
     return ""
 
 

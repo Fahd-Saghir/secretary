@@ -17,9 +17,8 @@ _HINT = (
 
 st.title("Projects and recipients")
 st.caption(
-    "Two separate lists. A project can optionally be linked to recipients, and "
-    "a recipient to projects. A recipient is who a letter is addressed to: a "
-    "name and an address."
+    "Two separate lists. A recipient is who a letter is addressed to: a name, "
+    "an address and optionally an engineer."
 )
 show_flash()
 
@@ -30,9 +29,9 @@ def _fail(session, error: Exception) -> None:
 
 
 def _gen() -> int:
-    """Changes after every successful save, so no widget keeps a selection or a
-    list of links from before: Streamlit would otherwise show stale values
-    and a later Save would silently undo the change."""
+    """Changes after every successful save, so no widget keeps a selection or an
+    old value: Streamlit would otherwise show stale values and a later Save
+    would silently undo the change."""
     return st.session_state.get("_gen", 0)
 
 
@@ -54,28 +53,11 @@ def _chosen(event, records: list, kind: str, archived: bool) -> list:
     return [r for r in records if r.id == picked]
 
 
-def _names(records) -> str:
-    return ", ".join(r.name for r in records)
-
-
-def _link_picker(label: str, options: list, current: list, key: str) -> list:
-    """A multiselect over records; returns the chosen records."""
-    labels = {r.id: r.name + (" (archived)" if r.archived else "") for r in options}
-    ids = st.multiselect(
-        label,
-        list(labels),
-        default=[r.id for r in current if r.id in labels],
-        format_func=labels.get,
-        key=f"{key}_{_gen()}",
-    )
-    return [r for r in options if r.id in ids]
-
-
 # ---- dialogs: adding things ---------------------------------------------------
 
 
 def _detail_inputs(key: str, project: Project | None = None) -> dict[str, str]:
-    """The Client box and a name and email box per engineer; the typed values by column.
+    """The Client box and a name and email box per project role; the typed values by column.
 
     No max_chars: a box would cut the text silently, and too long text is an error."""
 
@@ -93,7 +75,7 @@ def _detail_inputs(key: str, project: Project | None = None) -> dict[str, str]:
             help="Plain text, printed in letters as {{ project.client }}.",
         )
     }
-    for n in directory.ENGINEERS:
+    for n in directory.PROJECT_ROLES:
         name_box, email_box = st.columns(2)
         with name_box:
             values[f"engineer{n}_name"] = box(f"engineer{n}_name")
@@ -114,19 +96,12 @@ def _new_project_dialog() -> None:
         notes = st.text_area("Notes")
         details = _detail_inputs("new")
         raw = {d.key: render_custom_field(d, key="new_project") for d in definitions}
-        recipients = _link_picker(
-            "Recipients (optional)",
-            directory.list_recipients(session),
-            [],
-            "new_project_rc",
-        )
         if st.button("Add project", type="primary"):
             try:
                 values = custom_fields.normalize_values(definitions, raw)
                 created = directory.create_project(
                     session, name, code, notes, values, details
                 )
-                directory.set_links(created, recipients=recipients)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
@@ -142,17 +117,16 @@ def _new_recipient_dialog() -> None:
         "Address lines (printed under the name in letters)",
         help="e.g. PO box, city, country - one per line",
     )
-    with db() as session:
-        projects = _link_picker(
-            "Projects (optional)",
-            directory.list_projects(session),
-            [],
-            "new_recipient_pr",
-        )
-        if st.button("Add recipient", type="primary"):
+    # no max_chars: it would cut pasted text silently instead of giving the error
+    engineer = st.text_input(
+        "Engineer name",
+        help="Printed in letters as {{ recipient.engineer }}.",
+        key=f"new_recipient_engineer_{_gen()}",
+    )
+    if st.button("Add recipient", type="primary"):
+        with db() as session:
             try:
-                created = directory.create_recipient(session, name, address)
-                directory.set_links(created, projects=projects)
+                created = directory.create_recipient(session, name, address, engineer)
                 session.commit()
             except ValueError as e:
                 _fail(session, e)
@@ -181,7 +155,6 @@ def _projects_tab(session, show_archived: bool) -> None:
                 "Code": p.code,
                 "Status": p.status,
                 "Client": p.client_name,
-                "Recipients": _names(p.recipients),
                 "Archived": p.archived,
                 **{
                     transfer.field_header(d): p.custom_values.get(d.key, "")
@@ -226,12 +199,6 @@ def _projects_tab(session, show_archived: bool) -> None:
             )
             for d in definitions
         }
-        recipients = _link_picker(
-            "Recipients",
-            directory.list_recipients(session, include_archived=True),
-            project.recipients,
-            f"pr_recipients_{project.id}",
-        )
         col1, col2 = st.columns(2)
         save = col1.form_submit_button("Save project", type="primary")
         toggle = col2.form_submit_button("Restore" if project.archived else "Archive")
@@ -241,7 +208,6 @@ def _projects_tab(session, show_archived: bool) -> None:
             directory.update_project(
                 session, project, name, code, notes, status, values, details
             )
-            directory.set_links(project, recipients=recipients)
             session.commit()
             flash("success", "Project saved.")
             st.rerun()
@@ -271,7 +237,6 @@ def _recipients_tab(session, show_archived: bool) -> None:
             {
                 "Name": r.name,
                 "Address": r.address,
-                "Projects": _names(r.projects),
                 "Archived": r.archived,
             }
             for r in recipients
@@ -303,19 +268,18 @@ def _recipients_tab(session, show_archived: bool) -> None:
         address = st.text_area(
             "Address lines (printed under the name in letters)", value=recipient.address
         )
-        projects = _link_picker(
-            "Projects",
-            directory.list_projects(session, include_archived=True),
-            recipient.projects,
-            f"rc_projects_{recipient.id}",
+        engineer = st.text_input(
+            "Engineer name",
+            value=recipient.engineer,
+            help="Printed in letters as {{ recipient.engineer }}.",
+            key=f"recipient_engineer_{recipient.id}_{_gen()}",
         )
         col1, col2 = st.columns(2)
         save = col1.form_submit_button("Save recipient", type="primary")
         toggle = col2.form_submit_button("Restore" if recipient.archived else "Archive")
     try:
         if save:
-            directory.update_recipient(session, recipient, name, address)
-            directory.set_links(recipient, projects=projects)
+            directory.update_recipient(session, recipient, name, address, engineer)
             session.commit()
             flash("success", "Recipient saved.")
             st.rerun()
@@ -339,10 +303,11 @@ def _import_export_tab(session) -> None:
     st.caption(
         "Export gives one workbook with Projects, Recipients and Message types "
         "sheets. Edit it in Excel and import it back: rows are matched by name, "
-        "new ones are added and existing ones updated. Links are written as names "
-        "separated by `;` and are only added, never removed. Nothing is deleted, "
-        "and nothing is imported unless every row is valid. Workbooks from older "
-        "versions still import; the old sheets that are no longer kept are ignored."
+        "new ones are added and existing ones updated. The Projects column on the "
+        "Recipients sheet holds names separated by `;`; these are only added, never "
+        "removed. Nothing is deleted, and nothing is imported unless every row is "
+        "valid. Workbooks from older versions still import; the old sheets that are "
+        "no longer kept are ignored."
     )
     if st.button("Prepare Excel file", icon=":material/table:"):
         st.session_state["export_xlsx"] = transfer.export_workbook(session)

@@ -276,12 +276,12 @@ def test_r1_new_names_are_in_place_and_the_old_ones_are_gone(old_engine):
     # the hidden contact rows now point at the renamed table
     keys = inspector.get_foreign_keys("contact")
     assert [k["referred_table"] for k in keys] == ["recipient"]
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0015",)]
 
 
 def test_r1_start_up_makes_a_backup_first(old_engine, tmp_path):
     init_db(old_engine)
-    backup = tmp_path / "old.db.before-0014.bak"
+    backup = tmp_path / "old.db.before-0015.bak"
     assert backup.exists()
     copy = make_engine(backup)
     assert _rows(copy, "SELECT count(*) FROM authority") == [(2,)]
@@ -305,7 +305,7 @@ def test_r1_a_failure_inside_the_upgrade_leaves_0012_intact_and_a_retry_works(
     with old_engine.begin() as conn:  # after the cause is removed a retry works
         _sql(conn, "DROP TABLE project_recipient")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0015",)]
     assert _rows(old_engine, "SELECT count(*) FROM recipient") == [(2,)]
 
 
@@ -334,8 +334,8 @@ def test_r1_an_old_database_from_before_0012_goes_through_in_one_start(tmp_path)
     with engine.begin() as conn:
         command.upgrade(alembic_config(conn), "0008")
     init_db(engine)
-    assert _rows(engine, "SELECT version_num FROM alembic_version") == [("0014",)]
-    assert (tmp_path / "older.db.before-0014.bak").exists()
+    assert _rows(engine, "SELECT version_num FROM alembic_version") == [("0015",)]
+    assert (tmp_path / "older.db.before-0015.bak").exists()
     engine.dispose()
 
 
@@ -448,7 +448,7 @@ def test_r1_no_directory_tab_dialog_form_or_table_says_authority(session, monkey
             at.run()
             assert not at.exception
             assert "authorit" not in _visible(at)
-            assert [m.label for m in at.multiselect]  # the link picker is there
+            assert not at.multiselect  # no link pickers any more
 
 
 def test_r1_the_send_page_has_no_quick_add_and_does_not_say_authority(
@@ -487,11 +487,11 @@ def test_r1_the_sidebar_page_is_called_projects_and_recipients():
 # ---- R2: a recipient is a name and an address ---------------------------------------
 
 
-def test_r2_a_recipient_has_only_a_name_and_an_address(session):
+def test_r2_a_recipient_has_a_name_an_address_and_an_engineer(session):
     recipient = directory.create_recipient(session, " هيئة ", " دبي\nص.ب 1 ")
     assert (recipient.name, recipient.address) == ("هيئة", "دبي\nص.ب 1")
     columns = {c["name"] for c in inspect(session.get_bind()).get_columns("recipient")}
-    assert columns == {"id", "name", "address", "archived", "created_at"}
+    assert columns == {"id", "name", "address", "engineer", "archived", "created_at"}
 
 
 @pytest.mark.parametrize("name", ["", "   ", "ـ"])
@@ -518,11 +518,11 @@ def test_r2_the_page_form_for_a_new_recipient_asks_only_for_the_basics(session):
     at.run()
     assert at.info and "No recipients yet" in at.info[0].value
     at.button(key="add_recipient").click().run()
-    assert [t.label for t in at.text_input] == ["Recipient name"]
+    assert [t.label for t in at.text_input] == ["Recipient name", "Engineer name"]
     assert [t.label for t in at.text_area] == [
         "Address lines (printed under the name in letters)"
     ]
-    assert [m.label for m in at.multiselect] == ["Projects (optional)"]
+    assert not at.multiselect
     next(b for b in at.button if b.label == "Add recipient").click().run()
     assert any("Recipient name is required." in e.value for e in at.error)
 
@@ -615,9 +615,12 @@ def test_r3_no_contact_functions_or_columns_remain():
 
 def test_r4_the_reference_lists_the_recipient_fields_only():
     names = [v.name for v in variables.VARIABLES]
-    assert ["recipient.name", "recipient.address", "recipient"] == [
-        n for n in names if n.startswith("recipient")
-    ]
+    assert [
+        "recipient.name",
+        "recipient.address",
+        "recipient.engineer",
+        "recipient",
+    ] == [n for n in names if n.startswith("recipient")]
     assert not [n for n in names if n.startswith(("authority", "contact"))]
     rows = variables.reference_rows([])
     listed = " ".join(r["Variable"] for r in rows)
@@ -855,15 +858,15 @@ def test_r5_the_page_has_the_three_tabs():
     ]
 
 
-def test_r5_links_are_seen_from_both_sides(session):
+def test_r5_the_tables_show_no_link_columns(session):
     project = directory.create_project(session, "Tower", "R18")
     recipient = directory.create_recipient(session, "SEWA")
     directory.set_links(project, recipients=[recipient])
     session.commit()
     projects = _directory_page("Projects").run().dataframe[0].value
     recipients = _directory_page("Recipients").run().dataframe[0].value
-    assert projects.iloc[0]["Recipients"] == "SEWA"
-    assert recipients.iloc[0]["Projects"] == "Tower"
+    assert "Recipients" not in projects.columns
+    assert "Projects" not in recipients.columns
 
 
 def test_r5_the_page_imports_an_old_workbook_and_shows_one_note(session):
@@ -890,9 +893,10 @@ def test_r5_the_page_imports_an_old_workbook_and_shows_one_note(session):
     assert "recipients: 1 added" in message
     assert message.count(transfer.OLD_CONTACTS_NOTE) == 1
     recipients = _directory_page("Recipients").run().dataframe[0].value
-    assert list(recipients["Name"]) == ["SEWA"] and list(recipients["Projects"]) == [
-        "Tower"
-    ]
+    assert list(recipients["Name"]) == ["SEWA"]
+    session.expire_all()
+    sewa = directory.list_recipients(session)[0]
+    assert [p.name for p in sewa.projects] == ["Tower"]  # the link was stored
 
 
 # ---- R6: no email choice yet ---------------------------------------------------------------

@@ -26,6 +26,7 @@ from secretary.services import (
     variables,
     word_copy,
 )
+from secretary.services.times import uae_time
 
 
 @st.cache_resource
@@ -265,7 +266,7 @@ def _show_uploads(session: Session, doc: Document) -> None:
     for item in files:
         st.text(
             f"{item.original_name} ({_size_text(item.size)}, "
-            f"{item.uploaded_at:%d/%m/%Y %H:%M})"
+            f"{uae_time(item.uploaded_at):%d/%m/%Y %H:%M})"
         )
         path = archive.absolute(item.file)
         if path.exists():

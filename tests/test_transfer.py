@@ -56,7 +56,12 @@ def test_export_has_the_recipient_sheet_and_no_clients_or_contacts_sheet(session
     directory.create_recipient(session, "SEWA", "PO Box 1")
     out = load_workbook(io.BytesIO(transfer.export_workbook(session)))
     assert out.sheetnames == ["Projects", "Recipients", "Message types"]
-    assert [c.value for c in out["Recipients"][1]] == ["Name", "Address", "Projects"]
+    assert [c.value for c in out["Recipients"][1]] == [
+        "Name",
+        "Address",
+        "Engineer",
+        "Projects",
+    ]
     assert [c.value for c in out["Projects"][1]][:4] == [
         "Name",
         "Code",

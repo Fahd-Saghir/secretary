@@ -33,12 +33,12 @@ FIELDS = [
 ]
 DETAIL_HEADINGS = [
     "Client",
-    "Engineer 1 name",
-    "Engineer 1 email",
-    "Engineer 2 name",
-    "Engineer 2 email",
-    "Engineer 3 name",
-    "Engineer 3 email",
+    "Project manager name",
+    "Project manager email",
+    "Designer name",
+    "Designer email",
+    "Project surveyor name",
+    "Project surveyor email",
 ]
 FULL = {
     "client_name": "Acme Ltd",
@@ -127,7 +127,7 @@ def test_r2_email_only_name_only_and_empty_engineers_are_saved(session):
 
 def test_r2_a_bad_email_names_the_engineer_and_changes_nothing(session):
     project = directory.create_project(session, "Tower", details=FULL)
-    with pytest.raises(ValueError, match=r"Engineer 2 email: 'x@' is not a valid"):
+    with pytest.raises(ValueError, match=r"Designer email: 'x@' is not a valid"):
         directory.update_project(
             session,
             project,
@@ -143,7 +143,7 @@ def test_r2_a_bad_email_names_the_engineer_and_changes_nothing(session):
         "active",
         "Acme Ltd",
     )
-    with pytest.raises(ValueError, match="Engineer 3 email"):
+    with pytest.raises(ValueError, match="Project surveyor email"):
         directory.create_project(session, "New", details={"engineer3_email": "bad"})
     assert [p.name for p in directory.list_projects(session)] == ["Tower"]
 
@@ -477,7 +477,7 @@ def test_r5_export_then_import_into_an_empty_database_gives_the_same_values(
 
 def test_r5_import_updates_and_blank_cells_or_missing_columns_keep_values(session):
     directory.create_project(session, "Tower", details=FULL)
-    header = ["Name", "Client", "Engineer 1 name", "Engineer 1 email"]
+    header = ["Name", "Client", "Project manager name", "Project manager email"]
     report = transfer.import_workbook(
         session, _workbook([header, ["tower", "New Client", "", "NEW@acme.com"]])
     )
@@ -494,7 +494,7 @@ def test_r5_import_updates_and_blank_cells_or_missing_columns_keep_values(sessio
     assert project.client_name == "New Client"  # an old workbook changes no details
 
 
-def test_r5_new_projects_from_a_workbook_get_the_values(session):
+def test_r5_new_projects_from_an_old_workbook_get_the_values(session):
     header = ["Name", "Client", "Engineer 2 name", "Engineer 2 email"]
     rows = [header, ["Bridge", "Acme", "Lee", "lee@acme.com"]]
     assert transfer.import_workbook(session, _workbook(rows)).ok
@@ -505,7 +505,7 @@ def test_r5_new_projects_from_a_workbook_get_the_values(session):
 
 def test_r5_a_bad_engineer_email_rejects_the_row_and_imports_nothing(session):
     rows = [
-        ["Name", "Engineer 3 email"],
+        ["Name", "Project surveyor email"],
         ["Good", "ok@acme.com"],
         ["Bad", "not-an-email"],
     ]
@@ -513,7 +513,7 @@ def test_r5_a_bad_engineer_email_rejects_the_row_and_imports_nothing(session):
     assert not report.ok
     assert len(report.errors) == 1
     assert report.errors[0].startswith("Projects row 3:")
-    assert "Engineer 3 email" in report.errors[0]
+    assert "Project surveyor email" in report.errors[0]
     assert directory.list_projects(session) == []
 
 
@@ -614,7 +614,7 @@ def test_ui_a_bad_engineer_email_shows_the_error():
     at = _page(pick=1)
     _box(at, "detail_1_engineer3_email").input("nope")
     at = _save(at)
-    assert any("Engineer 3 email" in e.value for e in at.error)
+    assert any("Project surveyor email" in e.value for e in at.error)
     assert _reload().engineer3_email == ""
 
 

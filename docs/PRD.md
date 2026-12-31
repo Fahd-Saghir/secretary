@@ -30,8 +30,8 @@ Secretary is a local Windows tool that lets a subcontractor send recurring busin
 - Fully offline apart from sending mail. All data local.
 
 ## 6. Core concepts and data model
-**Project** (name, code, notes, status, a plain-text client, and three engineers with an optional name and email each) and **Recipient** are independent records that can optionally be linked to each other. There are no separate client records: the client is the project's own text.
-**Recipient** (name, address, optional links to projects): who a letter is addressed to, nothing more. Older versions kept contacts (title, name, email) under each recipient (then called an authority); those rows stay hidden in the database file and are no longer shown or used.
+**Project** (name, code, notes, status, a plain-text client, and three people with an optional name and email each: project manager, designer and project surveyor) and **Recipient** are independent records. Older versions could link them; stored links are kept but the program no longer shows or changes them (Excel can still add them). There are no separate client records: the client is the project's own text.
+**Recipient** (name, address, optional engineer name): who a letter is addressed to, nothing more. Older versions kept contacts (title, name, email) under each recipient (then called an authority); those rows stay hidden in the database file and are no longer shown or used.
 **Message type** (admin-defined, see 7.4).
 **Document** = one created letter: the client name as text (the project's Client when the letter was made), project, recipient, message type, ref number, date, parameters used, language, file paths (.docx and PDF), status. Letters emailed by older versions also keep the addresses they went to.
 **Invoice record** = created automatically for message types flagged "invoice": amount, issue date, due date, status (Sent / Paid / Overdue), paid date.
@@ -69,7 +69,7 @@ Defined through an admin screen (no code edits). Each message type has:
 - **One shared Word letter template per language** (letterhead, stamp, layout), uploaded once in Settings; every message type uses it.
 - Email subject and email body templates per language.
 - Subject and text are **fixed per message type** (per language); the text can be edited for a single letter on the Send screen.
-- **Standard parameters** (always present, not configurable): recipient (`recipient.name`, `recipient.address`, and `recipient`, a ready-made block: name, then address, for the letter's "To" lines; `authority` is the old name of `recipient` and still works but is not listed), project (name, code, notes, `project.client` and `project.engineer1_name` ... `project.engineer3_email`), date, ref number, subject, body. There are no contact fields. At creation time the user chooses only the date; invoice types also ask for an amount and an optional due date.
+- **Standard parameters** (always present, not configurable): recipient (`recipient.name`, `recipient.address`, `recipient.engineer`, and `recipient`, a ready-made block: name, then address, for the letter's "To" lines; `authority` is the old name of `recipient` and still works but is not listed), project (name, code, notes, `project.client` and `project.engineer1_name` ... `project.engineer3_email`), date, ref number, subject, body. There are no contact fields. At creation time the user chooses only the date; invoice types also ask for an amount and an optional due date.
 - **Ref number format**: configurable, **left empty for now** (see 9).
 - Flag: "tracked as invoice". Invoice types take an amount and optional due date at send time (available as `{{ amount }}` and `{{ due_date }}` in their subject and text); invoice records read their values from those.
 - Default CC and extra static attachments (optional).
@@ -77,9 +77,10 @@ Defined through an admin screen (no code edits). Each message type has:
 
 ### 7.5 Projects and recipients (P0, admin)
 - Add, edit, archive projects and recipients. Anything used in a letter can only be archived, not deleted.
-- A recipient is a name and an address; there are no contacts.
+- A recipient is a name, an address and an optional engineer name; there are no contacts.
 - Excel import/export has Projects, Recipients and Message types sheets; the old Authorities sheet is read as Recipients, and old Clients and contact sheets are ignored with a note.
-- A project holds a plain-text **client** and three **engineers** (optional name and email each), available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2, 3). They are stored and usable in letters; engineers are not emailed yet. The Projects sheet in Excel carries these seven columns.
+- A project holds a plain-text **client** and three people (optional name and email each): **project manager**, **designer** and **project surveyor**, available in templates as `{{project.client}}` and `{{project.engineer1_name}}` / `{{project.engineer1_email}}` (and 2 for the designer, 3 for the project surveyor; the variable names keep the old numbering). They are stored and usable in letters; they are not emailed yet. The Projects sheet in Excel carries these seven columns; old workbooks with the headings "Engineer 1 name" ... still import.
+- Every date and time shown is UAE time (UTC+4, no daylight saving); stored times stay UTC and only the display is converted. Letter dates are calendar dates and are not shifted.
 - **Custom project fields**: the admin defines extra fields for projects in-app (key, label, type: text, long text, number, date, dropdown, required flag, default), e.g. site, PO number, contract value. Values are entered per project and are available as placeholders in templates and email text (e.g. `{{project.po_number}}`) and shown on the project timeline header.
 
 ### 7.6 Reference numbers (P0 skeleton, format TBD)

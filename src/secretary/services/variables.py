@@ -19,6 +19,9 @@ PLACE_LABELS = {
     "note": "Email note",
 }
 YES, NO, INVOICE = "Yes", "No", "Invoice types only"
+# The project's three people. Their variables and columns keep the old
+# "engineer1" to "engineer3" names.
+PROJECT_ROLES = {1: "Project manager", 2: "Designer", 3: "Project surveyor"}
 
 
 @dataclass(frozen=True)
@@ -70,7 +73,7 @@ VARIABLES: tuple[Variable, ...] = (
     *(
         Variable(
             f"project.engineer{n}_{part}",
-            f"Engineer {n}'s {part} (may be empty)",
+            f"{PROJECT_ROLES[n]}'s {part} (may be empty)",
             example,
         )
         for n, name in ((1, "Sam Carter"), (2, "Lee Hart"), (3, "Ana Cruz"))
@@ -83,6 +86,11 @@ VARIABLES: tuple[Variable, ...] = (
         "recipient.address",
         "Recipient address (several lines)",
         "PO Box 1, Sample City",
+    ),
+    Variable(
+        "recipient.engineer",
+        "Recipient's engineer name (may be empty)",
+        "Omar Nasser",
     ),
     Variable(
         "recipient",
