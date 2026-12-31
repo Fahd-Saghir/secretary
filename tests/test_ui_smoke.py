@@ -117,7 +117,7 @@ def _select_row(at, key):
     at.session_state[key] = {"selection": {"rows": [0], "columns": [], "cells": []}}
 
 
-def test_directory_page_lists_projects_and_recipients_with_their_links():
+def test_directory_page_lists_projects_and_recipients_without_link_columns():
     _seed_directory()
     tables = {}
     for tab in ("Projects", "Recipients"):  # only the open tab is built
@@ -128,17 +128,11 @@ def test_directory_page_lists_projects_and_recipients_with_their_links():
         tables[tab] = at.dataframe[0].value
     projects = tables["Projects"]
     assert projects.iloc[0]["Code"] == "R18" and projects.iloc[0]["Client"] == "Acme Co"
-    assert projects.iloc[0]["Recipients"] == "SEWA"
+    assert "Recipients" not in projects.columns
     assert "Clients" not in projects.columns
     recipient = tables["Recipients"].iloc[0]
     assert (recipient["Name"], recipient["Address"]) == ("SEWA", "PO Box 1\nSharjah")
-    assert recipient["Projects"] == "Tower"
-    assert list(tables["Recipients"].columns) == [
-        "Name",
-        "Address",
-        "Projects",
-        "Archived",
-    ]
+    assert list(tables["Recipients"].columns) == ["Name", "Address", "Archived"]
 
 
 def _edit_page(pick_key, record_id):
@@ -150,23 +144,24 @@ def _edit_page(pick_key, record_id):
     return at.run()
 
 
-def test_recipient_details_and_links_can_be_changed():
+def test_recipient_details_can_be_changed_and_links_survive_the_save():
     _seed_directory()
     at = _edit_page("edit_pick_recipient_0_False", 1)
     assert not at.exception
     next(t for t in at.text_input if t.label == "Recipient name").input("SEWA North")
     next(a for a in at.text_area if a.label.startswith("Address")).input("PO Box 9")
-    next(m for m in at.multiselect if m.label == "Projects").unselect(1)
+    next(t for t in at.text_input if t.label == "Engineer name").input("Sam Carter")
     next(b for b in at.button if b.label == "Save recipient").click().run()
     assert not at.exception and not at.error
     engine = make_engine()
     with session_scope(engine) as s:
         recipient = directory.list_recipients(s)[0]
-        assert (recipient.name, recipient.address, recipient.projects) == (
+        assert (recipient.name, recipient.address, recipient.engineer) == (
             "SEWA North",
             "PO Box 9",
-            [],
+            "Sam Carter",
         )
+        assert [p.name for p in recipient.projects] == ["Tower"]
     engine.dispose()
 
 
@@ -183,15 +178,16 @@ def test_a_recipient_name_that_exists_is_refused_with_a_message():
     assert any("already exists" in e.value for e in at.error)
 
 
-def test_the_recipient_form_asks_only_for_a_name_an_address_and_projects():
+def test_the_recipient_form_asks_only_for_a_name_an_address_and_an_engineer():
     _seed_directory()
     at = _edit_page("edit_pick_recipient_0_False", 1)
     labels = [t.label for t in at.text_input] + [a.label for a in at.text_area]
     assert labels == [
         "Recipient name",
+        "Engineer name",
         "Address lines (printed under the name in letters)",
     ]
-    assert [m.label for m in at.multiselect] == ["Projects"]
+    assert not at.multiselect
     assert not any("ontact" in s.value for s in at.subheader)
 
 
@@ -262,19 +258,6 @@ def test_after_saving_the_edit_form_closes_and_links_are_fresh():
     # no row stays selected, so nothing stale can be edited or saved by mistake
     assert not [b for b in at.button if b.label == "Save recipient"]
     assert at.session_state["_gen"] == 1
-
-
-def test_the_project_form_picks_recipients_including_archived_ones():
-    _seed_directory()
-    engine = make_engine()
-    with session_scope(engine) as s:
-        old = directory.create_recipient(s, "Old Recipient")
-        directory.set_archived(s, old, True)
-    engine.dispose()
-    at = _edit_page("edit_pick_project_0_False", 1)
-    picker = next(m for m in at.multiselect if m.label == "Recipients")
-    assert picker.options == ["Old Recipient (archived)", "SEWA"]
-    assert picker.value == [1]
 
 
 def _seed_projects(names=("Alpha", "Bravo", "Charlie")):

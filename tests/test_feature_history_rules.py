@@ -1064,8 +1064,8 @@ def test_the_upgrade_keeps_every_row_and_starts_with_no_uploads(old_engine, tmp_
         ("failed",),
     ]
     assert _rows(old_engine, "SELECT count(*) FROM document_file") == [(0,)]
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
-    assert (tmp_path / "old.db.before-0014.bak").exists()
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0015",)]
+    assert (tmp_path / "old.db.before-0015.bak").exists()
     index = {i["name"] for i in inspect(old_engine).get_indexes("document_file")}
     assert index == {"ix_document_file_document"}
     assert _rows(old_engine, "PRAGMA foreign_key_check") == []
@@ -1081,7 +1081,7 @@ def test_a_failed_upgrade_leaves_0013_and_a_retry_works(old_engine):
     with old_engine.begin() as conn:
         _sql(conn, "DROP TABLE document_file")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0015",)]
     assert _rows(old_engine, "SELECT count(*) FROM document_file") == [(0,)]
 
 

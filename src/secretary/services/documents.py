@@ -38,10 +38,11 @@ HTML_SUFFIXES = (".html", ".htm")
 @dataclass(frozen=True)
 class RecipientFields:
     """What {{ recipient }} is in a template: printed alone it is the "To" block
-    (name, then address); .name and .address give one part."""
+    (name, then address); .name, .address and .engineer give one part."""
 
     name: str = ""
     address: str = ""
+    engineer: str = ""
 
     def __str__(self) -> str:
         return "\n".join(p for p in (self.name, self.address) if p)
@@ -96,7 +97,10 @@ def build_context(
 ) -> dict:
     """Everything a template can use. `authority` is the old name of `recipient`."""
     fields = RecipientFields(
-        recipient.name if recipient else "", recipient.address if recipient else ""
+        recipient.name if recipient else "",
+        recipient.address if recipient else "",
+        # sample recipients are never saved, so this may still be None
+        (recipient.engineer or "") if recipient else "",
     )
     context = {
         # built-ins last, so a field that shares a built-in name cannot hide it
@@ -366,7 +370,11 @@ def _html_lines(value):
     """A value for an HTML letter: line breaks become <br>, the rest is escaped
     later by the template environment."""
     if isinstance(value, RecipientFields):
-        return _HtmlRecipientFields(_html_lines(value.name), _html_lines(value.address))
+        return _HtmlRecipientFields(
+            _html_lines(value.name),
+            _html_lines(value.address),
+            _html_lines(value.engineer),
+        )
     if isinstance(value, str) and "\n" in value:
         return Markup(escape(value).replace("\n", Markup("<br>")))
     return value

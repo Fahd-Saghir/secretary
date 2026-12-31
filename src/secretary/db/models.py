@@ -43,7 +43,7 @@ document_contact = Table(
 
 
 class Recipient(Base):
-    """Who letters are addressed to: a name and an address."""
+    """Who letters are addressed to: a name, an address and an optional engineer name."""
 
     __tablename__ = "recipient"
 
@@ -51,6 +51,8 @@ class Recipient(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     # Lines printed under the recipient's name in a letter.
     address: Mapped[str] = mapped_column(Text, default="")
+    # The engineer's name at the recipient, for letters ({{ recipient.engineer }}).
+    engineer: Mapped[str] = mapped_column(String(200), default="")
     archived: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[dt.datetime] = mapped_column(default=_now)
 
@@ -84,7 +86,9 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     code: Mapped[str] = mapped_column(String(50), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
-    # The client as plain text and the three engineers working on the project.
+    # The client as plain text and the three people on the project. The columns
+    # keep their old "engineer" names; they are the project manager (1), the
+    # designer (2) and the project surveyor (3).
     client_name: Mapped[str] = mapped_column(String(200), default="")
     engineer1_name: Mapped[str] = mapped_column(String(200), default="")
     engineer1_email: Mapped[str] = mapped_column(String(320), default="")

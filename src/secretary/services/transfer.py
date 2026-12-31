@@ -24,7 +24,7 @@ from secretary.services import message_types as mts
 
 # Project-recipient links are written once, on Recipients. Several names in one
 # cell are separated by ";".
-RECIPIENT_COLUMNS = ["Name", "Address", "Projects"]
+RECIPIENT_COLUMNS = ["Name", "Address", "Engineer", "Projects"]
 PROJECT_COLUMNS = [
     "Name",
     "Code",
@@ -32,6 +32,13 @@ PROJECT_COLUMNS = [
     "Notes",
     *directory.PROJECT_DETAILS.values(),
 ]
+# Headers of the project's three people in workbooks from before they were
+# called by their role; still read on import.
+OLD_PROJECT_HEADERS = {
+    f"engineer{n}_{part}": f"Engineer {n} {part}"
+    for n in directory.PROJECT_ROLES
+    for part in ("name", "email")
+}
 MESSAGE_TYPE_COLUMNS = ["Name", "Language", "Subject", "Text", "Invoice", "Default CC"]
 SHEETS = ("Projects", "Recipients", "Message types")
 # Sheet names of older workbooks. The recipients were called authorities; the
@@ -95,7 +102,10 @@ def _write(sheet, header: list[str], rows: list[list]) -> None:
 def field_header(definition) -> str:
     """A project field's column title; never equal to a standard column."""
     # "Clients" is no longer a column, but old workbooks have it as a link column
-    taken = {c.casefold() for c in [*PROJECT_COLUMNS, "Clients"]}
+    taken = {
+        c.casefold()
+        for c in [*PROJECT_COLUMNS, *OLD_PROJECT_HEADERS.values(), "Clients"]
+    }
     label = definition.label
     return f"{label} (field)" if label.casefold() in taken else label
 
@@ -106,7 +116,7 @@ def export_workbook(session: Session) -> bytes:
     book = Workbook()
     join = "; ".join
     recipient_rows = [
-        [r.name, r.address, join(x.name for x in r.projects)]
+        [r.name, r.address, r.engineer, join(x.name for x in r.projects)]
         for r in directory.list_recipients(session)
     ]
     project_rows = [
@@ -204,6 +214,18 @@ def _add_links(record, **links) -> None:
         )
 
 
+def _project_details(row: dict) -> dict[str, str]:
+    """The client and people cells of a Projects row, by column. A blank or
+    missing cell keeps the stored value; a header from an older workbook is
+    used when the new one is empty."""
+    details = {}
+    for column, label in directory.PROJECT_DETAILS.items():
+        text = row.get(label, "") or row.get(OLD_PROJECT_HEADERS.get(column, ""), "")
+        if text:
+            details[column] = text
+    return details
+
+
 def _import_projects(session, book, definitions, report: ImportReport) -> None:
     for number, row in _rows(book, "Projects", ["Name"], report.errors):
         try:
@@ -217,11 +239,7 @@ def _import_projects(session, book, definitions, report: ImportReport) -> None:
                 for d in definitions
                 if row.get(field_header(d), "")  # a blank cell keeps the value
             }
-            details = {
-                column: row[label]
-                for column, label in directory.PROJECT_DETAILS.items()
-                if row.get(label, "")  # a blank or missing cell keeps the value
-            }
+            details = _project_details(row)
             code, notes = row.get("Code", ""), row.get("Notes", "")
             existing = _project_by_name(session, row["Name"])
             if existing:
@@ -263,17 +281,21 @@ def _import_recipient_row(session, row: dict, report: ImportReport) -> None:
     projects = _linked(
         row, "Projects", lambda n: _project_by_name(session, n), "project"
     )
-    address = row.get("Address", "")
+    address, engineer = row.get("Address", ""), row.get("Engineer", "")
     existing = _recipient_by_name(session, row["Name"])
     if existing:
         # an empty cell never erases what is stored
         directory.update_recipient(
-            session, existing, row["Name"], address or existing.address
+            session,
+            existing,
+            row["Name"],
+            address or existing.address,
+            engineer or existing.engineer,
         )
         recipient = existing
         report.updated["Recipients"] += 1
     else:
-        recipient = directory.create_recipient(session, row["Name"], address)
+        recipient = directory.create_recipient(session, row["Name"], address, engineer)
         report.created["Recipients"] += 1
     _add_links(recipient, projects=projects)
 

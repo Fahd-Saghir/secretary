@@ -149,7 +149,7 @@ def test_r1_no_client_picker_in_new_dialogs_edit_forms_or_tables(session):
         at.run()
         assert not at.exception
         assert "Clients" not in [m.label for m in at.multiselect]
-        assert [m.label for m in at.multiselect]  # the other link picker is there
+        assert not at.multiselect  # no link picker of either kind
 
 
 def test_r1_several_projects_offer_delete_but_no_move_panel(session):
@@ -756,7 +756,7 @@ def test_r7_the_client_tables_and_column_are_gone_and_foreign_keys_hold(old_engi
 
 def test_r7_start_up_makes_a_backup_first(old_engine, tmp_path):
     init_db(old_engine)
-    backup = tmp_path / "old.db.before-0014.bak"
+    backup = tmp_path / "old.db.before-0015.bak"
     assert backup.exists()
     copy = make_engine(backup)
     assert _rows(copy, "SELECT count(*) FROM client") == [(3,)]
@@ -781,7 +781,7 @@ def test_r7_a_failure_inside_the_upgrade_leaves_the_old_database_intact(old_engi
     with old_engine.begin() as conn:  # after the cause is removed a retry works
         _sql(conn, "DROP TABLE blocker")
     init_db(old_engine)
-    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0014",)]
+    assert _rows(old_engine, "SELECT version_num FROM alembic_version") == [("0015",)]
 
 
 def test_r7_going_back_is_not_supported(old_engine):

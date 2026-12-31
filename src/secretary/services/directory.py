@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from secretary.db.models import Contact, Document, Project, Recipient, document_contact
 from secretary.services import custom_fields
+from secretary.services.variables import PROJECT_ROLES
 
 # No commas, semicolons, brackets or quotes: they would split an address list.
 _PART = r"[^@\s,;<>()\[\]\"]+"
@@ -26,13 +27,12 @@ _IGNORED_MARKS = frozenset(["ـ", "ٰ", *map(chr, range(0x064B, 0x0660))])
 NAME_MAX = 200
 CODE_MAX = 50
 
-ENGINEERS = (1, 2, 3)
-# The project's client and engineer columns, with their label in forms, errors and Excel.
+# The project's client and role columns, with their label in forms, errors and Excel.
 PROJECT_DETAILS = {
     "client_name": "Client",
     **{
-        f"engineer{n}_{part}": f"Engineer {n} {part}"
-        for n in ENGINEERS
+        f"engineer{n}_{part}": f"{role} {part}"
+        for n, role in PROJECT_ROLES.items()
         for part in ("name", "email")
     },
 }
@@ -143,24 +143,40 @@ def _recipient_clash(name: str) -> str:
     return f"A recipient named '{name}' already exists (it may be archived)."
 
 
-def create_recipient(session: Session, name: str, address: str = "") -> Recipient:
+def _engineer(value: str) -> str:
+    return _limited((value or "").strip(), "Engineer name", NAME_MAX)
+
+
+def create_recipient(
+    session: Session, name: str, address: str = "", engineer: str = ""
+) -> Recipient:
     name = _required(name, "Recipient name")
+    engineer = _engineer(engineer)
     if find_duplicate(session, Recipient.name, name):
         raise ValueError(_recipient_clash(name))
-    recipient = Recipient(name=name, address=address.strip())
+    recipient = Recipient(name=name, address=address.strip(), engineer=engineer)
     session.add(recipient)
     _flush(session, _recipient_clash(name))
     return recipient
 
 
 def update_recipient(
-    session: Session, recipient: Recipient, name: str, address: str
+    session: Session,
+    recipient: Recipient,
+    name: str,
+    address: str,
+    engineer: str | None = None,
 ) -> Recipient:
+    """Change a recipient. An `engineer` of None keeps the stored one; empty
+    text clears it."""
     name = _required(name, "Recipient name")
+    checked = None if engineer is None else _engineer(engineer)
     if find_duplicate(session, Recipient.name, name, exclude_id=recipient.id):
         raise ValueError(_recipient_clash(name))
     recipient.name = name
     recipient.address = address.strip()
+    if checked is not None:
+        recipient.engineer = checked
     _flush(session, _recipient_clash(name))
     return recipient
 

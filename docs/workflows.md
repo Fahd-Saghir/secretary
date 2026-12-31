@@ -506,7 +506,7 @@ Rules
 
 ## 5. History: Timeline, Send log, Invoices
 
-The three History pages show what was created. **Timeline** is the filterable list, **Send log** is the plain newest-first list with every status, and **Invoices** tracks money. History changes in exactly three ways: a letter is created, an email is sent (switched off today), or a file is uploaded to a letter. Marking an invoice paid changes only the invoice record. The primary user reads these pages and uploads scans; the admin uses the filters to check work.
+The three History pages show what was created. Every time they show is in UAE time (UTC+4); stored times stay UTC. **Timeline** is the filterable list, **Send log** is the plain newest-first list with every status, and **Invoices** tracks money. History changes in exactly three ways: a letter is created, an email is sent (switched off today), or a file is uploaded to a letter. Marking an invoice paid changes only the invoice record. The primary user reads these pages and uploads scans; the admin uses the filters to check work.
 
 ### 5a. Timeline and Send log
 
@@ -612,7 +612,7 @@ Rules
 
 ## 6. Projects and recipients
 
-A **project** has a name, a code (used in the reference number), notes, a status (active or closed), a plain-text Client, three engineers (optional name and email each) and any custom project fields. A **recipient** is only a name and an address. The two lists are separate; they can optionally be linked to each other. The admin sets these up. There are no client records and no contacts in the app.
+A **project** has a name, a code (used in the reference number), notes, a status (active or closed), a plain-text Client, three people (project manager, designer and project surveyor, optional name and email each) and any custom project fields. A **recipient** is a name, an address and an optional engineer name. The two lists are separate; the app no longer offers linking them. The admin sets these up. There are no client records and no contacts in the app.
 
 ### 6a. Add a project or a recipient
 
@@ -620,13 +620,13 @@ A **project** has a name, a code (used in the reference number), notes, a status
 flowchart TD
   A(["Open Projects and recipients"]):::user
   B(["Press New project or New recipient (a dialog opens)"]):::user
-  C(["Fill in the form. Project: name, code, notes, Client, three engineers, project fields, optional recipients. Recipient: name, address lines, optional projects"]):::user
+  C(["Fill in the form. Project: name, code, notes, Client, project manager, designer and project surveyor, project fields. Recipient: name, address lines, optional engineer name"]):::user
   D(["Press Add project or Add recipient"]):::user
   E{"Name filled in, at most 200 characters, and for projects without a semicolon?"}:::decision
   F{"Name new? Compared without case, Unicode form or Arabic marks, archived records included"}:::decision
   G{"Project only: code at most 50 characters using letters, digits, - _ and . ?"}:::decision
-  H{"Project only: engineer emails valid and project field values valid (required, number, date, dropdown)?"}:::decision
-  I["Create the record, set its links, commit"]:::writes
+  H{"Project only: the three people's emails valid and project field values valid (required, number, date, dropdown)?"}:::decision
+  I["Create the record, commit"]:::writes
   J["Message: added. The lists refresh"]:::step
   ERR["Red message in the dialog. Nothing saved, the dialog stays open"]:::error
 
@@ -660,7 +660,7 @@ flowchart TD
   F["Several rows: only bulk delete is offered"]:::step
   G(["Change the fields and press Save"]):::user
   H{"Same checks as when adding"}:::decision
-  I["Record saved, links replaced by the chosen ones, commit. Message: saved"]:::writes
+  I["Record saved, stored links left as they are, commit. Message: saved"]:::writes
   J(["Press Archive or Restore"]):::user
   K["Archived flag flipped and committed. Archived records disappear from pickers but stay in old letters"]:::writes
   L(["Press Delete"]):::user
@@ -702,7 +702,7 @@ flowchart TD
 flowchart TD
   A(["Open the Import / export (Excel) tab"]):::user
   B(["Press Prepare Excel file, then Download the Excel file"]):::user
-  C["One workbook: Projects (name, code, status, notes, Client, engineers 1 to 3 name and email, project fields), Recipients (name, address, Projects separated by semicolons), Message types (one row per language)"]:::step
+  C["One workbook: Projects (name, code, status, notes, Client, project manager, designer and project surveyor name and email, project fields; old Engineer 1 to 3 headings are still read), Recipients (name, address, engineer, Projects separated by semicolons), Message types (one row per language)"]:::step
   D(["Edit in Excel. Choose the file under Import an Excel file and press Import"]):::user
   E{"Valid .xlsx and at most 10 MB?"}:::decision
   F{"Has a Projects, Recipients, Message types or old Authorities sheet, or an old Clients or contacts sheet?"}:::decision
@@ -739,8 +739,8 @@ Rules
 - The project code becomes part of every reference and file name, so only letters, digits, `-`, `_` and `.` are allowed.
 - Excel export contains only active (not archived) projects, recipients and message types.
 - Excel import adds and updates, never deletes, and blank cells never erase stored values. It either imports everything or nothing.
-- The links between projects and recipients are optional and do not limit the Create a letter pickers: any recipient can be picked for any project.
-- The project's Client and engineers are text stored on the project, available in letters as `project.client` and `project.engineer1_name` to `project.engineer3_email`. Engineers are not emailed.
+- The app no longer shows or changes links between projects and recipients; stored links stay in the file, only Excel can still add them, and they do not limit the Create a letter pickers.
+- The project's Client and three people (1 project manager, 2 designer, 3 project surveyor) are text stored on the project, available in letters as `project.client` and `project.engineer1_name` to `project.engineer3_email`. The recipient's engineer is `recipient.engineer`. Nobody is emailed.
 - Excel link columns are only written on the Recipients sheet. The old authority and contact data stay hidden in the database file.
 
 ## 7. Message types
@@ -1041,7 +1041,7 @@ flowchart TD
   I{"Database file exists with an older version number than the program?"}:::decision
   J{"Copy secretary.db.before-VERSION.bak already there?"}:::decision
   K["Copy the database to secretary.db.before-VERSION.bak first (never overwritten later)"]:::writes
-  L["Run the migrations up to the newest (0014). Each of 0012, 0013 and 0014 is a single transaction, so a failure leaves the old data"]:::step
+  L["Run the migrations up to the newest (0015). Each of 0012 to 0015 is a single transaction, so a failure leaves the old data"]:::step
   M["New database: the tables are created. No .bak is made"]:::step
   N{"Migration error?"}:::decision
   O["The page shows the error instead of opening. The .bak copy is the good one. Restore it by hand"]:::error
@@ -1146,7 +1146,7 @@ Rules
 
 ## What changed in this series
 
-Seven pull requests changed the app between the letter-style work and this document. Each one is a section above if you want the result.
+Eight pull requests changed the app between the letter-style work and this document. Each one is a section above if you want the result.
 
 | PR | Name | What changed for the user | Database |
 |---|---|---|---|
@@ -1157,3 +1157,4 @@ Seven pull requests changed the app between the letter-style work and this docum
 | #26 | Recipients replace authorities | An authority is now a recipient with a name and an address. Contacts are hidden (their data stays in the file). Excel reads the old Authorities sheet as Recipients. Old `authority.*` placeholders still work, `contact.*` are unknown | Migration 0013 |
 | #27 | Create-a-letter rework | Three choices with the two email choices greyed out. No quick-add of projects or recipients. Preview PDF and Download softcopy (PDF and Word) | None |
 | #28 | History rules | A failed letter writes nothing and frees its number. Only a created letter, a sent email or an uploaded file writes History. Files can be uploaded to a letter from Send log and Timeline | Migration 0014 (new table for uploads) |
+| #31 | Recipient engineer and UAE time | A recipient has an optional engineer name (`recipient.engineer`). The project's three people are labelled project manager, designer and project surveyor. Every time shown is UAE time (stored times stay UTC). Projects and recipients can no longer be linked in the app | Migration 0015 (new recipient column) |

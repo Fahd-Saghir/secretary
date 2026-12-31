@@ -1,6 +1,7 @@
 import streamlit as st
 
 from secretary.services import sending
+from secretary.services.times import uae_time
 from secretary.ui.common import db, show_document_details, show_flash
 
 st.title("Send log")
@@ -21,7 +22,7 @@ with db() as session:
     st.dataframe(
         [
             {
-                "When": d.created_at.strftime("%Y-%m-%d %H:%M"),
+                "When": uae_time(d.created_at).strftime("%Y-%m-%d %H:%M"),
                 "Ref": d.ref,
                 "Type": d.message_type.name,
                 "Client": d.client_name,

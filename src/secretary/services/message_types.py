@@ -299,7 +299,11 @@ def _sample_context(
             engineer3_email="engineer3@example.com",
             custom_values=project_values,
         ),
-        Recipient(name="Sample Recipient", address="PO Box 1\nSample City"),
+        Recipient(
+            name="Sample Recipient",
+            address="PO Box 1\nSample City",
+            engineer="Omar Nasser",
+        ),
         dt.date.today(),
         "SAMPLE-0001",
         subject,
